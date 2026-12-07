@@ -14,9 +14,10 @@ No dependencies. Python 3.11+.
 python3 -m rxn2backbone doctor                       # what's installed
 python3 -m rxn2backbone mechanisms                   # known reaction classes
 python3 -m rxn2backbone emit zinc_hydrolase          # stage-03 hand-off files
+python3 -m rxn2backbone bundle zinc_hydrolase        # submit-ready stage-04 job
 python3 -m rxn2backbone run --example cysteine_hydrolase \
     --reaction "CC(=O)OCC>>CC(=O)O.CCO" --backbones 96 --product-margin 3.0
-python3 -m unittest discover -s tests                # 49 tests
+python3 -m unittest discover -s tests                # 65 tests
 ```
 
 ## What actually runs
@@ -27,7 +28,9 @@ python3 -m unittest discover -s tests                # 49 tests
 | 01 saddle point | adapter | ORCA / Psi4 / xtb |
 | 02 theozyme | adapter + worked examples | QM for new cases |
 | 03 atom constraints | **implemented** | — |
+| 04 inputs (job bundle) | **implemented** | — |
 | 04 scaffolding | adapter | RFdiffusion2 weights + GPU |
+| 04 output reader | **implemented** | — |
 | 04 filters | **implemented** | — |
 | 05 evolution | wet lab | — |
 
@@ -39,6 +42,40 @@ orchestration, caching and filters can be exercised without a GPU.
 Dry-run transition states are marked `irc_verified=False`, so they fail
 `validate()` unless the caller passes `allow_unverified_ts=True`. Placeholder
 numbers cannot quietly become results.
+
+## Stage 04 without a GPU
+
+The sampling itself needs a GPU; everything on either side of it does not.
+`bundle` writes a directory that is ready to submit:
+
+```
+jobs/zinc_hydrolase/
+  inputs/motif.pdb            atomized motif, metal at its theozyme position
+  inputs/constraints.json     the full constraint set, round-trippable
+  inputs/scaffolder.json      indexed=false, rotamers=infer
+  config/job.yaml             sampling depth, success criteria, the 3 commands
+  run.sh                      scaffold → sequence → fold → screen
+  submit.sbatch               the same under SLURM
+  screen.py                   CPU-only; needs nothing but this package
+  manifest.json               what was generated, from what, when
+  README.md                   what to check before running
+```
+
+The three command lines in `config/job.yaml` are the only part of the bundle
+not determined by this package — they depend on how the models are installed —
+and they are in one place so they can be checked in one place.
+
+Coming back, `rxn2backbone.pdb` turns the output PDBs into `Design` objects.
+It parses by column position rather than whitespace, because an atom named
+`CA` and a residue named `CA` are different things. `verify_constellation()`
+checks the residue at each catalytic position is the one that was asked for:
+a mis-mapped position otherwise yields an excellent RMSD against the wrong
+sidechains, and nothing downstream would notice.
+
+One thing the bundle cannot generate is `outputs/catalytic_positions.json`,
+mapping each design to where its catalytic residues landed. The model chooses
+those indices — the whole point of the atom-level hand-off is that we do not
+supply them — so they exist only after it has run.
 
 ## The hand-off object
 
@@ -99,12 +136,16 @@ chemistry requires. They are not from any crystal structure.
 
 ## Wiring up the real tools
 
-Both `External*` adapters stop at `NotImplementedError` with a description of
-what remains. For stage 01 that is a parser extracting geometry, imaginary
-modes, IRC endpoints and the reactant-to-TS dipole change. For stage 04 it is
-the model entry point plus a reader turning output PDBs into `Design` objects;
-`to_scaffolder_input()` already produces the config and `write_motif_pdb()`
-the motif file.
+`ExternalSaddlePoint` stops at `NotImplementedError`: what remains is a parser
+extracting geometry, imaginary modes, IRC endpoints and the reactant-to-TS
+dipole change.
+
+`ExternalBackbone.prepare()` writes the job bundle described above and needs
+no GPU, so `run()` always produces usable inputs before it refuses — the
+`ToolUnavailable` it raises names the directory it just wrote. What is not
+implemented is submitting from inside this process, which is deliberate: the
+sampling belongs on the GPU machine, and the reader for its output
+(`rxn2backbone.pdb`) is already here.
 
 ## Reference
 

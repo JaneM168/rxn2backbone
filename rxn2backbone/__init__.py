@@ -22,6 +22,7 @@ from .adapters import (
     ExternalSaddlePoint,
     ToolUnavailable,
 )
+from .bundle import JobSpec, write_bundle
 from .constraints import (
     build_constraint_set,
     make_dipole_group,
@@ -39,6 +40,15 @@ from .filters import (
     success_rate,
 )
 from .mechanisms import MECHANISM_TABLE, Reaction, enumerate_mechanisms
+from .pdb import (
+    PDBAtom,
+    PDBError,
+    design_from_pdbs,
+    expected_residues,
+    parse_pdb,
+    read_pdb,
+    verify_constellation,
+)
 from .pipeline import PipelineResult, run
 from .store import Store
 from .types import (
@@ -69,11 +79,14 @@ __all__ = [
     "ExternalBackbone",
     "ExternalSaddlePoint",
     "Group",
+    "JobSpec",
     "LIGAND_CLASH_CUTOFF",
     "Ligand",
     "MECHANISM_TABLE",
     "Mechanism",
     "Metal",
+    "PDBAtom",
+    "PDBError",
     "PipelineResult",
     "Reaction",
     "Role",
@@ -83,15 +96,21 @@ __all__ = [
     "ToolUnavailable",
     "build_constraint_set",
     "catalytic_rmsd",
+    "design_from_pdbs",
     "enumerate_mechanisms",
+    "expected_residues",
     "make_dipole_group",
     "make_group",
     "minimal_atom_names",
+    "parse_pdb",
+    "read_pdb",
     "run",
     "screen",
     "screen_all",
     "success_rate",
     "to_json",
     "to_scaffolder_input",
+    "verify_constellation",
+    "write_bundle",
     "write_motif_pdb",
 ]

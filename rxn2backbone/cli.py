@@ -14,6 +14,7 @@ from .adapters import (
     ExternalSaddlePoint,
     ToolUnavailable,
 )
+from .bundle import BUNDLE_FILES, JobSpec, write_bundle
 from .constraints import to_scaffolder_input, write_motif_pdb
 from .examples import EXAMPLES
 from .mechanisms import MECHANISM_TABLE, Reaction, UnknownReactionClass
@@ -55,6 +56,29 @@ def _build_parser() -> argparse.ArgumentParser:
     emit = sub.add_parser("emit", help="write the stage-03 hand-off for one example")
     emit.add_argument("example", choices=sorted(EXAMPLES))
     emit.add_argument("--outdir", default="out")
+
+    bundle = sub.add_parser(
+        "bundle",
+        help="write a submit-ready stage-04 job directory (no GPU needed)",
+    )
+    bundle.add_argument("example", choices=sorted(EXAMPLES))
+    bundle.add_argument("--outdir", default=None, help="default: jobs/<example>")
+    bundle.add_argument("--backbones", type=int, default=100)
+    bundle.add_argument("--sequences", type=int, default=8)
+    bundle.add_argument("--predictions", type=int, default=5)
+    bundle.add_argument("--scaffold-cmd", default=JobSpec.scaffold_cmd)
+    bundle.add_argument("--mpnn-cmd", default=JobSpec.mpnn_cmd)
+    bundle.add_argument("--fold-cmd", default=JobSpec.fold_cmd)
+    bundle.add_argument("--partition", default=JobSpec.slurm_partition)
+    bundle.add_argument("--no-slurm", action="store_true")
+    bundle.add_argument(
+        "--env",
+        action="append",
+        default=[],
+        metavar="LINE",
+        help="shell line to run before the tools (repeatable), "
+        "e.g. --env 'conda activate rfd2'",
+    )
 
     sub.add_parser("mechanisms", help="list the known reaction classes")
 
@@ -119,6 +143,42 @@ def _cmd_emit(example: str, outdir: str) -> int:
           f"{cs.residue_islands} residue islands")
     for path in (pdb_path, json_path, config_path):
         print(f"  wrote {path}")
+    return 0
+
+
+def _cmd_bundle(args: argparse.Namespace) -> int:
+    _, builder = EXAMPLES[args.example]
+    cs = builder()
+    outdir = args.outdir or os.path.join("jobs", args.example)
+    spec = JobSpec(
+        backbones=args.backbones,
+        sequences_per_backbone=args.sequences,
+        predictions_per_sequence=args.predictions,
+        scaffold_cmd=args.scaffold_cmd,
+        mpnn_cmd=args.mpnn_cmd,
+        fold_cmd=args.fold_cmd,
+        slurm=not args.no_slurm,
+        slurm_partition=args.partition,
+        env_setup=list(args.env),
+    )
+    manifest = write_bundle(cs, outdir, spec)
+
+    print(f"wrote {outdir}/")
+    for name in BUNDLE_FILES:
+        print(f"  {name}")
+    if spec.slurm:
+        print("  submit.sbatch")
+    print(
+        f"\n{manifest['motif']['atoms']} motif atoms, "
+        f"{manifest['motif']['groups']} groups, "
+        f"{manifest['motif']['residue_islands']} residue islands -> "
+        f"{spec.total_predictions} predicted structures"
+    )
+    print(
+        "\nCheck config/job.yaml: the three commands are the only part that "
+        "depends on your installation.\n"
+        "Then `bash run.sh` on a GPU machine. Screening (screen.py) runs on CPU."
+    )
     return 0
 
 
@@ -216,6 +276,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_mechanisms()
     if args.command == "doctor":
         return _cmd_doctor(args.quiet)
+    if args.command == "bundle":
+        return _cmd_bundle(args)
     if args.command == "emit":
         return _cmd_emit(args.example, args.outdir)
     if args.command == "run":

@@ -29,6 +29,14 @@ from rxn2backbone import (  # noqa: E402
     write_motif_pdb,
 )
 from rxn2backbone import linalg  # noqa: E402
+from rxn2backbone.bundle import BUNDLE_FILES, JobSpec, write_bundle  # noqa: E402
+from rxn2backbone.pdb import (  # noqa: E402
+    PDBError,
+    design_from_pdbs,
+    expected_residues,
+    parse_pdb,
+    verify_constellation,
+)
 from rxn2backbone.constraints import TheozymeError, minimal_atom_names  # noqa: E402
 from rxn2backbone.types import (  # noqa: E402
     ConstraintAtom,
@@ -514,6 +522,261 @@ class TestCLI(unittest.TestCase):
                  "--backbones", "8", "--product-margin", "3.0", "--json"]
             )
         self.assertEqual(code, 0)
+
+
+# --------------------------------------------------------------------------
+# Stage 04 return path: PDB in, Design out
+# --------------------------------------------------------------------------
+
+
+def _pdb(rows):
+    """Build a PDB from (record, serial, name, resname, chain, resseq, xyz, element)."""
+    lines = []
+    for record, serial, name, resname, chain, resseq, (x, y, z), element in rows:
+        lines.append(
+            f"{record:<6}{serial:>5} {name:<4} {resname:>3} {chain}{resseq:>4}    "
+            f"{x:>8.3f}{y:>8.3f}{z:>8.3f}  1.00  0.00          {element:>2}"
+        )
+    return "\n".join(lines) + "\nEND\n"
+
+
+def _triad(offset=(0.0, 0.0, 0.0), residues=("CYS", "HIS", "ASN")):
+    """Three catalytic residues with backbone and one sidechain atom each."""
+    dx, dy, dz = offset
+    rows = []
+    serial = 0
+    sidechain = {"CYS": ("SG", "S"), "HIS": ("NE2", "N"), "ASN": ("OD1", "O"),
+                 "GLN": ("NE2", "N"), "GLY": ("O", "O"), "ALA": ("CB", "C")}
+    for i, resname in enumerate(residues, start=1):
+        base = (3.0 * i, 0.0, 0.0)
+        for name, element, d in (
+            ("N", "N", (0.0, 0.0, 0.0)),
+            ("CA", "C", (1.4, 0.0, 0.0)),
+            ("C", "C", (2.0, 1.2, 0.0)),
+            (*sidechain[resname], (1.0, 2.0, 1.0)),
+        ):
+            serial += 1
+            rows.append(
+                ("ATOM", serial, name, resname, "A", i,
+                 (base[0] + d[0] + dx, base[1] + d[1] + dy, base[2] + d[2] + dz),
+                 element)
+            )
+    return rows
+
+
+class TestPDB(unittest.TestCase):
+    def test_parses_by_column_not_whitespace(self):
+        # A residue named CA and an atom named CA both appear; whitespace
+        # splitting would merge or mis-shift these.
+        text = (
+            "ATOM      1  CA  ALA A  12      11.104   6.134  -6.504  1.00  0.00           C\n"
+            "HETATM    2 CA    CA A  13       1.000   2.000   3.000  1.00  0.00          CA\n"
+        )
+        atoms = parse_pdb(text)
+        self.assertEqual(atoms[0].name, "CA")
+        self.assertEqual(atoms[0].resname, "ALA")
+        self.assertEqual(atoms[0].element, "C")
+        self.assertEqual(atoms[1].name, "CA")
+        self.assertEqual(atoms[1].resname, "CA")
+        self.assertEqual(atoms[1].element, "CA")
+        self.assertEqual(atoms[1].resseq, 13)
+
+    def test_negative_and_tight_coordinates(self):
+        # Adjacent columns with no separating space: -1234.567-1234.567
+        text = (
+            "ATOM      1  N   GLY A   1    "
+            "-123.456-123.456 123.456  1.00  0.00           N\n"
+        )
+        atoms = parse_pdb(text)
+        self.assertAlmostEqual(atoms[0].xyz[0], -123.456)
+        self.assertAlmostEqual(atoms[0].xyz[1], -123.456)
+        self.assertAlmostEqual(atoms[0].xyz[2], 123.456)
+
+    def test_truncated_record_rejected(self):
+        with self.assertRaises(PDBError):
+            parse_pdb("ATOM      1  N   GLY A   1    \n")
+
+    def test_no_atoms_rejected(self):
+        with self.assertRaises(PDBError):
+            parse_pdb("HEADER    nothing here\nEND\n")
+
+    def test_motif_pdb_round_trips(self):
+        cs = examples.zinc_hydrolase(general_base=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "motif.pdb")
+            write_motif_pdb(cs, path)
+            with open(path) as fh:
+                atoms = parse_pdb(fh.read())
+        self.assertEqual(
+            len([a for a in atoms if a.record == "ATOM"]), cs.constraint_atom_count
+        )
+        zinc = [a for a in atoms if a.element == "ZN"]
+        self.assertEqual(len(zinc), 1)
+        # The metal goes where the theozyme says, not at the motif centroid.
+        self.assertEqual(zinc[0].xyz, cs.metal_xyz)
+
+    def test_design_from_pdbs_then_screen(self):
+        cs = examples.cysteine_hydrolase()
+        positions = [("A", 1), ("A", 2), ("A", 3)]
+        design = _pdb(_triad())
+        # Prediction displaced by 0.2 A per axis: well inside the 1.5 A cutoff.
+        prediction = _pdb(_triad(offset=(0.2, 0.2, 0.2)))
+        d = design_from_pdbs(
+            design_id="d1",
+            mechanism_id=cs.mechanism_id,
+            design_pdb=design,
+            prediction_pdb=prediction,
+            catalytic_positions=positions,
+        )
+        self.assertEqual(len(d.catalytic_atoms), 3)      # sidechains only
+        self.assertEqual(len(d.catalytic_backbone), 9)   # N, CA, C x 3
+        result = screen(d, cs, product_margin=cs.product_margin_min + 1.0)
+        self.assertTrue(result.passed, result.reasons)
+        # A rigid translation is removed by the superposition.
+        self.assertLess(result.catalytic_rmsd, 0.01)
+
+    def test_displaced_sidechain_fails_the_cutoff(self):
+        cs = examples.cysteine_hydrolase()
+        rows = _triad()
+        moved = [
+            (r[0], r[1], r[2], r[3], r[4], r[5],
+             (r[6][0] + (9.0 if r[2] == "SG" else 0.0), r[6][1], r[6][2]), r[7])
+            for r in rows
+        ]
+        d = design_from_pdbs(
+            design_id="d2",
+            mechanism_id=cs.mechanism_id,
+            design_pdb=_pdb(rows),
+            prediction_pdb=_pdb(moved),
+            catalytic_positions=[("A", 1), ("A", 2), ("A", 3)],
+        )
+        result = screen(d, cs, product_margin=cs.product_margin_min + 1.0)
+        self.assertFalse(result.passed)
+
+    def test_wrong_positions_rejected_not_silently_scored(self):
+        cs = examples.cysteine_hydrolase()
+        with self.assertRaises(PDBError):
+            design_from_pdbs(
+                design_id="d3",
+                mechanism_id=cs.mechanism_id,
+                design_pdb=_pdb(_triad()),
+                prediction_pdb=_pdb(_triad()),
+                catalytic_positions=[("A", 77), ("A", 78), ("A", 79)],
+            )
+
+    def test_verify_constellation_catches_wrong_residue(self):
+        cs = examples.cysteine_hydrolase()
+        wanted = expected_residues(cs)
+        atoms = parse_pdb(_pdb(_triad(residues=tuple(wanted[:3]))))
+        positions = [("A", 1), ("A", 2), ("A", 3)]
+        # Fewer positions than groups is itself a complaint.
+        self.assertTrue(verify_constellation(atoms, cs, positions))
+
+        bad = parse_pdb(_pdb(_triad(residues=("ALA", "HIS", "ASN"))))
+        problems = verify_constellation(bad, cs, positions[: len(wanted)])
+        self.assertTrue(any("ALA" in p for p in problems))
+
+    def test_hydrogens_are_not_measured(self):
+        rows = _triad()
+        rows.append(("ATOM", 99, "HG", "CYS", "A", 1, (5.0, 5.0, 5.0), "H"))
+        d = design_from_pdbs(
+            design_id="d4",
+            mechanism_id="m",
+            design_pdb=_pdb(rows),
+            prediction_pdb=_pdb(rows),
+            catalytic_positions=[("A", 1), ("A", 2), ("A", 3)],
+        )
+        self.assertNotIn("A1:HG", d.catalytic_atoms)
+
+
+class TestBundle(unittest.TestCase):
+    def test_writes_every_declared_file(self):
+        cs = examples.zinc_hydrolase(general_base=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = write_bundle(cs, tmp, JobSpec(backbones=4))
+            for name in BUNDLE_FILES:
+                self.assertTrue(
+                    os.path.exists(os.path.join(tmp, name)), f"missing {name}"
+                )
+            self.assertTrue(os.path.exists(os.path.join(tmp, "submit.sbatch")))
+            self.assertTrue(os.access(os.path.join(tmp, "run.sh"), os.X_OK))
+        self.assertEqual(manifest["mechanism_id"], cs.mechanism_id)
+        self.assertEqual(manifest["motif"]["rotamers"], "infer")
+        self.assertIs(manifest["motif"]["indexed"], False)
+        self.assertEqual(
+            manifest["requires_before_screening"], ["outputs/catalytic_positions.json"]
+        )
+
+    def test_generated_screen_script_compiles(self):
+        cs = examples.cysteine_hydrolase()
+        with tempfile.TemporaryDirectory() as tmp:
+            write_bundle(cs, tmp, JobSpec(slurm=False))
+            with open(os.path.join(tmp, "screen.py")) as fh:
+                compile(fh.read(), "screen.py", "exec")
+            self.assertFalse(os.path.exists(os.path.join(tmp, "submit.sbatch")))
+
+    def test_config_round_trips_the_constraint_set(self):
+        import json as _json
+
+        from rxn2backbone.types import constraint_set_from_dict
+
+        cs = examples.zinc_hydrolase(general_base=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            write_bundle(cs, tmp)
+            with open(os.path.join(tmp, "inputs", "constraints.json")) as fh:
+                back = constraint_set_from_dict(_json.load(fh))
+            with open(os.path.join(tmp, "config", "job.yaml")) as fh:
+                yaml_text = fh.read()
+        self.assertEqual(back.constraint_atom_count, cs.constraint_atom_count)
+        self.assertEqual(back.metal_xyz, cs.metal_xyz)
+        # The caveat the bundle exists to make checkable, in one place.
+        self.assertIn("commands:", yaml_text)
+        self.assertIn("scaffold:", yaml_text)
+
+    def test_env_setup_and_commands_reach_run_sh(self):
+        cs = examples.cysteine_hydrolase()
+        spec = JobSpec(
+            scaffold_cmd="my-rfd2",
+            mpnn_cmd="my-mpnn",
+            fold_cmd="my-chai",
+            env_setup=["conda activate rfd2"],
+            backbones=7,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            write_bundle(cs, tmp, spec)
+            with open(os.path.join(tmp, "run.sh")) as fh:
+                run_sh = fh.read()
+        for token in ("my-rfd2", "my-mpnn", "my-chai", "conda activate rfd2",
+                      "--num-designs 7"):
+            self.assertIn(token, run_sh)
+
+    def test_external_backbone_prepares_then_refuses(self):
+        from rxn2backbone.adapters import ExternalBackbone, ToolUnavailable
+
+        cs = examples.cysteine_hydrolase()
+        adapter = ExternalBackbone(program=None)
+        with tempfile.TemporaryDirectory() as tmp:
+            if adapter.available():
+                self.skipTest("a scaffolding model is installed")
+            with self.assertRaises(ToolUnavailable) as caught:
+                adapter.run(cs, tmp)
+            outdir = adapter.prepare(cs, tmp)
+            # The refusal names the directory it just wrote.
+            self.assertIn(outdir, str(caught.exception))
+            self.assertTrue(os.path.exists(os.path.join(outdir, "run.sh")))
+
+
+class TestCLIBundle(unittest.TestCase):
+    def test_bundle_subcommand(self):
+        from rxn2backbone import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            code = cli.main(
+                ["bundle", "zinc_hydrolase", "--outdir", tmp,
+                 "--backbones", "4", "--no-slurm", "--env", "module load cuda"]
+            )
+            self.assertEqual(code, 0)
+            self.assertTrue(os.path.exists(os.path.join(tmp, "manifest.json")))
 
 
 if __name__ == "__main__":

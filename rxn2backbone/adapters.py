@@ -17,12 +17,12 @@ numbers should not be able to masquerade as results.
 from __future__ import annotations
 
 import math
+import os
 import random
 import shutil
 import subprocess
 from dataclasses import dataclass
 
-from .constraints import to_scaffolder_input
 from .types import AtomConstraintSet, Design, Mechanism, TSRecord, Vec3
 
 
@@ -149,22 +149,40 @@ class ExternalBackbone:
     def available(self) -> bool:
         return self.program is not None
 
+    def prepare(self, cs: AtomConstraintSet, workdir: str) -> str:
+        """Write a submit-ready job directory. Needs no GPU.
+
+        This is the useful half of the stage and it runs anywhere: motif,
+        config, run script, SLURM wrapper and a CPU-only screening script,
+        all generated from the constraint set.
+        """
+        from .bundle import JobSpec, write_bundle
+
+        spec = JobSpec(
+            backbones=self.backbones,
+            sequences_per_backbone=self.sequences_per_backbone,
+            predictions_per_sequence=self.predictions_per_sequence,
+        )
+        outdir = os.path.join(workdir, "jobs", f"{cs.mechanism_id}_{cs.theozyme_id}")
+        write_bundle(cs, outdir, spec)
+        return outdir
+
     def run(self, cs: AtomConstraintSet, workdir: str) -> list[Design]:
+        outdir = self.prepare(cs, workdir)
         if not self.available():
             raise ToolUnavailable(
                 "no scaffolding model found on PATH (looked for "
                 f"{', '.join(SCAFFOLD_PROGRAMS)}). This stage needs model "
                 "weights and a GPU; see "
-                "https://github.com/RosettaCommons/RFdiffusion2. Use "
-                "DryRunBackbone to exercise the pipeline without it."
+                "https://github.com/RosettaCommons/RFdiffusion2.\n"
+                f"A submit-ready job directory was written to {outdir} -- "
+                "copy it to a GPU machine and run `bash run.sh` there, then "
+                "screen the output with its screen.py (CPU only)."
             )
-        config = to_scaffolder_input(cs)
         raise NotImplementedError(
-            "Scaffolding invocation is not implemented. The config this stage "
-            f"would submit has {len(config['motif']['atoms'])} motif atoms, "
-            f"indexed={config['motif']['indexed']}, rotamers="
-            f"{config['motif']['rotamers']}. Wire it to the model's entry "
-            "point and parse the output PDBs into Design objects."
+            f"Inputs are ready at {outdir}. Submitting from inside this "
+            "process is not implemented: run `bash run.sh` there, then read "
+            "the output back with rxn2backbone.pdb.design_from_pdbs."
         )
 
 
