@@ -63,9 +63,14 @@ def _yaml(value, indent: int = 0) -> str:
     if isinstance(value, dict):
         lines = []
         for key, item in value.items():
-            if isinstance(item, (dict, list)) and item:
-                lines.append(f"{pad}{key}:")
-                lines.append(_yaml(item, indent + 1))
+            if isinstance(item, (dict, list)):
+                if not item:
+                    # Flow style, unquoted: _scalar would see the brackets and
+                    # quote it, turning an empty list into the string "[]".
+                    lines.append(f"{pad}{key}: " + ("{}" if isinstance(item, dict) else "[]"))
+                else:
+                    lines.append(f"{pad}{key}:")
+                    lines.append(_yaml(item, indent + 1))
             else:
                 lines.append(f"{pad}{key}: {_scalar(item)}")
         return "\n".join(lines)

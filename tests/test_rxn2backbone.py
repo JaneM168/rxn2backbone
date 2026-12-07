@@ -768,6 +768,28 @@ class TestBundle(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(outdir, "run.sh")))
 
 
+class TestYamlEmitter(unittest.TestCase):
+    def test_empty_collections_are_not_quoted_strings(self):
+        from rxn2backbone.bundle import _yaml
+
+        self.assertEqual(_yaml({"a": [], "b": {}}), "a: []\nb: {}")
+
+    def test_a_literal_bracket_string_stays_quoted(self):
+        # Otherwise an empty list and the string "[]" would be indistinguishable.
+        from rxn2backbone.bundle import _yaml
+
+        self.assertEqual(_yaml({"a": "[]"}), 'a: "[]"')
+
+    def test_no_dipole_groups_reads_as_an_empty_list(self):
+        cs = examples.zinc_hydrolase(general_base=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            write_bundle(cs, tmp, JobSpec(slurm=False))
+            with open(os.path.join(tmp, "config", "job.yaml")) as fh:
+                yaml_text = fh.read()
+        self.assertIn("dipole_groups: []", yaml_text)
+        self.assertNotIn('dipole_groups: "[]"', yaml_text)
+
+
 class TestCLIBundle(unittest.TestCase):
     def test_bundle_subcommand(self):
         from rxn2backbone import cli
