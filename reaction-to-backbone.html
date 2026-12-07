@@ -1,0 +1,786 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reaction to Backbone</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* Layout: single measured column, journal-spec register; diagram and tables break
+   wider than the prose measure. Teal signal on cool grey neutrals. */
+:root {
+  --bg: #f6f7f8;
+  --surface: #ffffff;
+  --surface-2: #eef1f3;
+  --ink: #16191d;
+  --ink-2: #555f6b;
+  --rule: #dce0e5;
+  --accent: #0d6a74;
+  --accent-soft: #e0eff0;
+  --critical: #a02a24;
+  --warn: #8a5a12;
+  --font-display: "Newsreader", "Iowan Old Style", Georgia, serif;
+  --font-body: "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0d1013;
+    --surface: #14181c;
+    --surface-2: #1a1f24;
+    --ink: #e6e9ec;
+    --ink-2: #99a3ad;
+    --rule: #262c33;
+    --accent: #4fb9c4;
+    --accent-soft: #10272a;
+    --critical: #e0776f;
+    --warn: #d4a24a;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0d1013;
+  --surface: #14181c;
+  --surface-2: #1a1f24;
+  --ink: #e6e9ec;
+  --ink-2: #99a3ad;
+  --rule: #262c33;
+  --accent: #4fb9c4;
+  --accent-soft: #10272a;
+  --critical: #e0776f;
+  --warn: #d4a24a;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 16px;
+  line-height: 1.6;
+  font-feature-settings: "kern" 1;
+}
+.wrap {
+  max-width: 1020px;
+  margin: 0 auto;
+  padding: 56px 20px 96px;
+}
+.measure { max-width: 68ch; }
+
+/* ---- masthead ---- */
+.eyebrow {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin: 0 0 18px;
+}
+h1 {
+  font-family: var(--font-display);
+  font-weight: 500;
+  font-size: clamp(2.3rem, 6vw, 3.4rem);
+  line-height: 1.05;
+  letter-spacing: -0.015em;
+  margin: 0 0 16px;
+  text-wrap: balance;
+}
+.standfirst {
+  font-family: var(--font-display);
+  font-size: clamp(1.05rem, 2.4vw, 1.22rem);
+  line-height: 1.5;
+  color: var(--ink-2);
+  margin: 0 0 34px;
+  max-width: 56ch;
+}
+.io {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0;
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+  margin-bottom: 64px;
+}
+.io > div {
+  flex: 1 1 240px;
+  min-width: 0;
+  padding: 18px 20px 18px 0;
+}
+.io > div + div { border-left: 1px solid var(--rule); padding-left: 24px; }
+.io dt {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+  margin: 0 0 6px;
+}
+.io dd { margin: 0; font-size: 15px; line-height: 1.45; }
+.io dd code { font-family: var(--font-mono); font-size: 13px; }
+
+/* ---- sections ---- */
+section { margin-bottom: 76px; }
+h2 {
+  font-family: var(--font-display);
+  font-weight: 500;
+  font-size: clamp(1.5rem, 3.4vw, 1.9rem);
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  margin: 0 0 8px;
+  text-wrap: balance;
+}
+h2 .num {
+  font-family: var(--font-mono);
+  font-size: 0.6em;
+  color: var(--accent);
+  margin-right: 0.7em;
+  vertical-align: 0.15em;
+  letter-spacing: 0.04em;
+}
+.deck { color: var(--ink-2); margin: 0 0 28px; max-width: 62ch; }
+p { margin: 0 0 1.05em; }
+a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+strong { font-weight: 600; }
+em { font-style: italic; }
+
+/* ---- bootstrap split ---- */
+.split { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 20px; }
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  padding: 20px 22px 22px;
+}
+.panel.has { border-color: var(--accent); }
+.panel h3 {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin: 0 0 14px;
+  color: var(--ink-2);
+}
+.panel.has h3 { color: var(--accent); }
+.panel ul { margin: 0; padding: 0; list-style: none; }
+.panel li {
+  font-size: 14.5px;
+  line-height: 1.45;
+  padding: 9px 0;
+  border-top: 1px solid var(--rule);
+}
+.panel li:first-child { border-top: 0; padding-top: 0; }
+.panel li b { font-weight: 600; display: block; }
+.panel li span { color: var(--ink-2); font-size: 13.5px; }
+.consequence {
+  margin-top: 24px;
+  padding: 18px 22px;
+  background: var(--accent-soft);
+  border-left: 3px solid var(--accent);
+  border-radius: 0 3px 3px 0;
+  max-width: 72ch;
+}
+.consequence p:last-child { margin-bottom: 0; }
+
+/* ---- figure ---- */
+figure {
+  margin: 0;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  padding: 26px 22px 20px;
+}
+.svg-scroll { overflow-x: auto; }
+figure svg { display: block; width: 100%; min-width: 740px; height: auto; color: var(--ink); }
+figcaption {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--rule);
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+  max-width: 76ch;
+}
+.mk { fill: var(--ink); }
+.mk-a { fill: var(--accent); }
+.s-box { fill: var(--surface-2); stroke: var(--ink); stroke-width: 1; }
+.s-box-a { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; }
+.s-line { stroke: var(--ink); stroke-width: 1; fill: none; }
+.s-line-dash { stroke: var(--ink-2); stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+.s-tick { stroke: var(--ink-2); stroke-width: 1; fill: none; }
+.t-label { fill: var(--ink); font-family: "IBM Plex Sans", sans-serif; font-size: 12.5px; font-weight: 500; }
+.t-num { fill: var(--ink-2); font-family: "IBM Plex Mono", monospace; font-size: 9.5px; }
+.t-edge { fill: var(--ink-2); font-family: "IBM Plex Mono", monospace; font-size: 9px; }
+.t-emit { fill: var(--ink-2); font-family: "IBM Plex Sans", sans-serif; font-size: 10.5px; }
+.t-emit-a { fill: var(--accent); font-family: "IBM Plex Sans", sans-serif; font-size: 10.5px; font-weight: 600; }
+.t-note { fill: var(--ink-2); font-family: "IBM Plex Sans", sans-serif; font-size: 10.5px; font-style: italic; }
+.t-crit { fill: var(--critical); font-family: "IBM Plex Sans", sans-serif; font-size: 10.5px; }
+
+/* ---- stages ---- */
+.stage {
+  display: grid;
+  grid-template-columns: 54px 1fr;
+  gap: 0 20px;
+  padding: 26px 0;
+  border-top: 1px solid var(--rule);
+}
+.stage:last-of-type { border-bottom: 1px solid var(--rule); }
+.stage .sn {
+  font-family: var(--font-mono);
+  font-size: 22px;
+  color: var(--accent);
+  line-height: 1.1;
+  padding-top: 2px;
+}
+.stage h3 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 1.22rem;
+  margin: 0 0 10px;
+  line-height: 1.25;
+}
+.stage .body { min-width: 0; }
+.stage .body > p { max-width: 64ch; }
+.stage .body > p:last-child { margin-bottom: 0; }
+.kv { display: grid; grid-template-columns: 74px 1fr; gap: 6px 14px; margin-top: 16px; }
+.kv dt {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+  padding-top: 4px;
+}
+.kv dd { margin: 0; font-size: 14.5px; line-height: 1.45; max-width: 60ch; }
+.kv dd.trap { color: var(--critical); }
+
+/* ---- schema ---- */
+pre {
+  margin: 0 0 18px;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--accent);
+  border-radius: 0 3px 3px 0;
+  padding: 18px 20px;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--ink);
+}
+pre b { color: var(--accent); font-weight: 500; }
+pre i { color: var(--ink-2); font-style: normal; }
+.schema-label {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+  margin: 0 0 8px;
+}
+
+/* ---- failure table ---- */
+.fail-scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; min-width: 620px; font-size: 14.5px; }
+caption { text-align: left; color: var(--ink-2); font-size: 13.5px; padding-bottom: 12px; }
+th {
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+  font-weight: 400;
+  padding: 0 14px 10px 0;
+  border-bottom: 1px solid var(--ink-2);
+  vertical-align: bottom;
+}
+td { padding: 14px 14px 14px 0; border-bottom: 1px solid var(--rule); vertical-align: top; line-height: 1.45; }
+td:last-child, th:last-child { padding-right: 0; }
+.rank { font-family: var(--font-mono); font-size: 13px; color: var(--ink-2); width: 30px; }
+.mode { font-weight: 600; width: 27%; }
+.mode .where { display: block; font-weight: 400; font-size: 12.5px; color: var(--ink-2); font-family: var(--font-mono); margin-top: 3px; }
+.sev { width: 108px; white-space: nowrap; }
+.pill {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 3px 7px;
+  border-radius: 2px;
+  border-left: 3px solid currentColor;
+}
+.pill.fatal { color: var(--critical); background: color-mix(in srgb, var(--critical) 11%, transparent); }
+.pill.loop { color: var(--warn); background: color-mix(in srgb, var(--warn) 13%, transparent); }
+.pill.silent { color: var(--ink-2); background: var(--surface-2); }
+.pill.legacy { color: var(--ink-2); background: var(--surface-2); }
+.exec { min-width: 840px; }
+.exec td { font-size: 14px; }
+.exec .st { font-weight: 600; white-space: nowrap; }
+.exec .cost { font-family: var(--font-mono); font-size: 12.5px; white-space: nowrap; }
+.after-table { margin-top: 28px; }
+.camp { min-width: 660px; }
+.camp td { font-size: 14px; }
+.camp .nc { font-family: var(--font-mono); font-size: 13px; white-space: nowrap; }
+.camp .best { font-family: var(--font-mono); font-size: 13px; white-space: nowrap; color: var(--accent); font-weight: 500; }
+
+/* ---- closing ---- */
+.closing {
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  padding: 28px 30px;
+}
+.closing h2 { margin-bottom: 12px; }
+.closing p:last-child { margin-bottom: 0; }
+.closing .measure { max-width: 64ch; }
+.big-claim {
+  font-family: var(--font-display);
+  font-size: 1.2rem;
+  line-height: 1.45;
+  color: var(--ink);
+  margin: 0 0 1em;
+}
+footer {
+  margin-top: 72px;
+  padding-top: 20px;
+  border-top: 1px solid var(--rule);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+footer p { margin: 0 0 8px; }
+footer .cite { text-transform: none; letter-spacing: 0; font-family: var(--font-body); font-size: 12.5px; line-height: 1.55; max-width: 74ch; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+@media (max-width: 560px) {
+  .wrap { padding-top: 36px; }
+  .io > div + div { border-left: 0; border-top: 1px solid var(--rule); padding-left: 0; }
+  .stage { grid-template-columns: 1fr; }
+  .stage .sn { padding-bottom: 4px; }
+  .kv { grid-template-columns: 1fr; gap: 2px; }
+  .kv dt { padding-top: 10px; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <p class="eyebrow">De novo enzyme design · pipeline specification</p>
+  <h1>Reaction to Backbone</h1>
+  <p class="standfirst">Six stages that take an atom-mapped chemical reaction and emit protein backbones built to hold its transition state. What each stage must produce, and the five places the chain breaks.</p>
+
+  <dl class="io">
+    <div>
+      <dt>Takes in</dt>
+      <dd>An atom-mapped reaction. <code>reactant SMILES → product SMILES</code>, with the mapping that fixes which bonds break.</dd>
+    </div>
+    <div>
+      <dt>Emits</dt>
+      <dd>A ranked library of folded, sequence-designed backbones holding a catalytic constellation — not one protein.</dd>
+    </div>
+    <div>
+      <dt>Requires no enzyme</dt>
+      <dd>Every stage runs from the reaction alone. That constraint is what sets the architecture.</dd>
+    </div>
+  </dl>
+
+  <section>
+    <h2><span class="num">01</span>Why stage 1 has to be a calculation</h2>
+    <p class="deck">Transition-state characterisation splits cleanly by whether it needs a folded, working enzyme in hand. Everything on the left is closed to us; the design target has to be assembled from the right.</p>
+
+    <div class="split">
+      <div class="panel">
+        <h3>Needs a working enzyme</h3>
+        <ul>
+          <li><b>Kinetic isotope effects on the enzyme</b><span>Measures the enzymic transition state. Unavailable by definition.</span></li>
+          <li><b>Transition-state analog structures</b><span>Needs the protein to co-crystallise, and often needs the enzyme to tell you which analog to make.</span></li>
+          <li><b>Mutagenesis</b><span>Subtractive. Reports what is necessary in a working system, never what is sufficient in an empty one.</span></li>
+          <li><b>Convergent evolution across superfamilies</b><span>Needs several existing enzymes to compare.</span></li>
+          <li><b>Vibrational Stark spectroscopy, dynamics</b><span>Needs the folded natural enzyme and a nitrile or carbonyl probe inside it.</span></li>
+        </ul>
+      </div>
+      <div class="panel has">
+        <h3>Available with no enzyme</h3>
+        <ul>
+          <li><b>Quantum-mechanical saddle-point search</b><span>Geometry, bond orders, charge distribution and electrostatic potential at the first-order saddle point. DFT reaches 0.02–0.05 Å on geometry; barrier heights need coupled-cluster treatment for 1–2 kcal/mol.</span></li>
+          <li><b>Kinetic isotope effects on the uncatalysed reaction</b><span>Heavy-atom effects of 1.01–1.06, primary deuterium 1.1–1.5, matched against computed frequencies. An independent check on the calculation.</span></li>
+          <li><b>Physical-organic mapping</b><span>Brønsted coefficients, Hammett slopes and effective charge on a More O'Ferrall–Jencks diagram. Cheap, and it constrains the quantum result.</span></li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="consequence">
+      <p>The three available methods do not give a degraded version of the enzymic transition state. They give the <em>solution</em> transition state, which can sit measurably elsewhere on the reaction coordinate — purine nucleoside phosphorylase being the standard case, where ribooxocarbenium character differs between the solution reaction and the enzyme-bound one.</p>
+      <p>So the pipeline optimises complementarity to a structure the finished enzyme may not pass through. This is a candidate explanation for why designs land at 10<sup>2</sup>–10<sup>4</sup> rate enhancement rather than 10<sup>8</sup>–10<sup>12</sup>, and it is unfixable without an enzyme. The mitigation is to design against the <em>direction</em> of the dipole change Δμ, which the mechanism fixes, rather than against bond lengths, which it does not.</p>
+    </div>
+  </section>
+
+  <section>
+    <h2><span class="num">02</span>The pipeline</h2>
+    <p class="deck">Read left to right. The chain multiplies at stage 0, hands off at stage 3, and carries exactly one feedback loop.</p>
+
+    <figure>
+      <div class="svg-scroll">
+      <svg viewBox="0 0 960 270" role="img" aria-label="Six-stage pipeline: mechanism enumeration, saddle point, theozyme, atom constraints, backbone, evolution. Stage 0 fans into two to six candidate mechanisms run in parallel through stage 3. Stage 3 emits functional-group atom positions, the hand-off object to backbone generation. One feedback arrow runs from stage 4 back to stage 2 when the target pKa is not delivered. Stage 4 carries a filter requiring product affinity to be weaker than transition-state affinity.">
+        <defs>
+          <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path class="mk" d="M 0 0 L 10 5 L 0 10 z"></path>
+          </marker>
+          <marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path class="mk" d="M 0 0 L 10 5 L 0 10 z" opacity="0.65"></path>
+          </marker>
+        </defs>
+
+        <!-- feedback loop, above the spine -->
+        <path class="s-line-dash" d="M 720 100 L 720 52 L 400 52 L 400 100" marker-end="url(#ah2)"></path>
+        <text class="t-note" x="560" y="44" text-anchor="middle">target pK<tspan baseline-shift="sub" font-size="8">a</tspan> not delivered — re-place the base</text>
+
+        <!-- boxes -->
+        <rect class="s-box" x="30" y="100" width="100" height="64" rx="2"></rect>
+        <text class="t-num" x="39" y="118">00</text>
+        <text class="t-label" x="80" y="132" text-anchor="middle">Mechanism</text>
+        <text class="t-label" x="80" y="147" text-anchor="middle">enumeration</text>
+
+        <rect class="s-box" x="190" y="100" width="100" height="64" rx="2"></rect>
+        <text class="t-num" x="199" y="118">01</text>
+        <text class="t-label" x="240" y="132" text-anchor="middle">Saddle</text>
+        <text class="t-label" x="240" y="147" text-anchor="middle">point</text>
+
+        <rect class="s-box" x="350" y="100" width="100" height="64" rx="2"></rect>
+        <text class="t-num" x="359" y="118">02</text>
+        <text class="t-label" x="400" y="139" text-anchor="middle">Theozyme</text>
+
+        <rect class="s-box-a" x="510" y="100" width="100" height="64" rx="2"></rect>
+        <text class="t-num" x="519" y="118">03</text>
+        <text class="t-label" x="560" y="132" text-anchor="middle">Atom</text>
+        <text class="t-label" x="560" y="147" text-anchor="middle">constraints</text>
+
+        <rect class="s-box" x="670" y="100" width="100" height="64" rx="2"></rect>
+        <text class="t-num" x="679" y="118">04</text>
+        <text class="t-label" x="720" y="139" text-anchor="middle">Backbone</text>
+
+        <rect class="s-box" x="830" y="100" width="100" height="64" rx="2"></rect>
+        <text class="t-num" x="839" y="118">05</text>
+        <text class="t-label" x="880" y="139" text-anchor="middle">Evolution</text>
+
+        <!-- spine arrows -->
+        <line class="s-line" x1="134" y1="132" x2="184" y2="132" marker-end="url(#ah)"></line>
+        <text class="t-edge" x="159" y="124" text-anchor="middle">per step</text>
+
+        <line class="s-line" x1="294" y1="132" x2="344" y2="132" marker-end="url(#ah)"></line>
+        <text class="t-edge" x="319" y="124" text-anchor="middle">charge map</text>
+
+        <line class="s-line" x1="454" y1="132" x2="504" y2="132" marker-end="url(#ah)"></line>
+        <text class="t-edge" x="479" y="118" text-anchor="middle">select</text>
+        <text class="t-edge" x="479" y="127" text-anchor="middle">atoms</text>
+
+        <line class="s-line" x1="614" y1="132" x2="664" y2="132" marker-end="url(#ah)"></line>
+        <text class="t-edge" x="639" y="124" text-anchor="middle">diffusion</text>
+
+        <line class="s-line" x1="774" y1="132" x2="824" y2="132" marker-end="url(#ah)"></line>
+        <text class="t-edge" x="799" y="124" text-anchor="middle">assay</text>
+
+        <!-- emitted objects -->
+        <line class="s-tick" x1="80" y1="164" x2="80" y2="180"></line>
+        <text class="t-emit" x="80" y="194" text-anchor="middle">2–6 paths</text>
+
+        <line class="s-tick" x1="240" y1="164" x2="240" y2="180"></line>
+        <text class="t-emit" x="240" y="194" text-anchor="middle">TS record</text>
+
+        <line class="s-tick" x1="400" y1="164" x2="400" y2="180"></line>
+        <text class="t-emit" x="400" y="194" text-anchor="middle">cluster, ΔΔG ceiling</text>
+
+        <line class="s-tick" x1="560" y1="164" x2="560" y2="180" stroke="currentColor"></line>
+        <text class="t-emit-a" x="560" y="194" text-anchor="middle">functional-group atoms</text>
+        <text class="t-emit-a" x="560" y="207" text-anchor="middle">— the hand-off —</text>
+
+        <line class="s-tick" x1="720" y1="164" x2="720" y2="180"></line>
+        <text class="t-emit" x="720" y="194" text-anchor="middle">folded designs</text>
+
+        <line class="s-tick" x1="880" y1="164" x2="880" y2="180"></line>
+        <text class="t-emit" x="880" y="194" text-anchor="middle">measured k<tspan baseline-shift="sub" font-size="8">cat</tspan>/K<tspan baseline-shift="sub" font-size="8">M</tspan></text>
+
+        <!-- parallelism bracket under stages 1-3 -->
+        <path class="s-tick" d="M 190 218 L 190 226 L 610 226 L 610 218"></path>
+        <text class="t-note" x="400" y="242" text-anchor="middle">× every candidate mechanism, carried in parallel</text>
+
+        <!-- turnover filter note at stage 4 -->
+        <text class="t-crit" x="760" y="226" text-anchor="middle">filter: product affinity &lt; TS affinity</text>
+      </svg>
+      </div>
+      <figcaption>Stage 0 fans out because a balanced reaction does not name a mechanism; every surviving path is designed for separately. Stage 3 is the interface, and it should carry as little as the consumer will accept: current atom-level models take functional-group positions and infer the rotamer and the sequence index themselves. The single loop runs backwards from stage 4 when the designed scaffold fails to deliver the pK<sub>a</sub> the theozyme assumed.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2><span class="num">03</span>The stages</h2>
+    <p class="deck">Each stage is defined by what it emits, because the emitted object is the contract. The trap is the failure that stage reliably produces when it is run naively.</p>
+
+    <div class="stage">
+      <div class="sn">00</div>
+      <div class="body">
+        <h3>Mechanism enumeration</h3>
+        <p>The step that gets skipped, and where the whole chain dies. An atom-mapped reaction does not specify a mechanism. Ester hydrolysis alone gives B<sub>Ac</sub>2, A<sub>Ac</sub>2, A<sub>Al</sub>1 and B<sub>Al</sub>1 — four transition states, four theozymes, four different proteins. Enumerate candidate paths from electron-flow templates and carry <strong>all</strong> of them forward in parallel, because you cannot choose without already having the answer. Usually 2–6 plausible paths.</p>
+        <p>If any path is stepwise there is no single transition state: there are two, plus an intermediate. That path inherits an extra constraint — identify the rate-determining transition state, and cap intermediate stabilisation, or you build a thermodynamic sink and lose turnover. Brønsted and Hammett work settles concerted versus stepwise for almost nothing, which is why it belongs here rather than later.</p>
+        <dl class="kv">
+          <dt>Emits</dt><dd>2–6 ordered step sequences, each with a nominated rate-determining step.</dd>
+          <dt>Trap</dt><dd class="trap">Committing to one mechanism. Everything downstream becomes a perfectly optimised protein for a reaction that does not occur.</dd>
+        </dl>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="sn">01</div>
+      <div class="body">
+        <h3>Saddle point, per elementary step</h3>
+        <p>Truncate the substrate to the reacting core plus one shell; a full substrate makes the search intractable and drags in conformers that have nothing to do with the chemistry. That truncation used to be a debt carried downstream. It no longer is: the generative stage accepts a partial ligand and infers the remaining conformer itself, and the inferred conformers match RDKit-generated ones closely. Growing-string or nudged elastic band for the guess, eigenvector-following to the saddle, a frequency calculation to confirm exactly one imaginary mode, then <strong>an IRC to confirm it connects the reactant and product you intended</strong>. That last check is the one routinely omitted, and it is how you end up with a clean saddle point for a reaction you were not running.</p>
+        <p>Carry the functional spread as an explicit number, not as noise. For multireference character — transition metals, radical steps, some pericyclic cases — functionals disagree on <em>position along the coordinate</em> by tenths of an angstrom, and that is precisely the coordinate a theozyme is sensitive to. Several functionals plus DLPNO-CCSD(T) single points; the spread becomes an uncertainty on the design.</p>
+        <dl class="kv">
+          <dt>Emits</dt><dd>One TS record per elementary step: geometry, Hessian, ESP grid, Δμ relative to the reactant complex, and a geometry uncertainty.</dd>
+          <dt>Trap</dt><dd class="trap">No IRC. Also: treating 0.02–0.05 Å as universal when it holds only for well-behaved closed-shell systems.</dd>
+        </dl>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="sn">02</div>
+      <div class="body">
+        <h3>Theozyme</h3>
+        <p>The catalytic-group library is small — carboxylate, imidazole, hydroxyl and alkoxide, thiol, amine, guanidinium, amide, backbone NH, water, and Zn, Mg, Mn, Fe. Placement is read directly off the charge map: developing negative charge gets a hydrogen-bond donor or a cation; developing positive charge gets a carboxylate or a π system; an abstracted proton gets a base at matched pK<sub>a</sub>; a required nucleophile gets the nucleophile. Optimise the cluster with the breaking and forming bonds constrained. The resulting interaction energy is the design's ceiling, and worth recording as such.</p>
+        <p>How complete the constellation is shows up directly in yield, and the cleanest demonstration is a single added group. A designed zinc hydrolase for 4MU-phenylacetate with zinc, its ligands and the substrate gave 5 functional enzymes in 96 and a best k<sub>cat</sub>/K<sub>M</sub> of 16,000 M⁻¹s⁻¹. Adding one glutamate as the general base that activates the water gave 11 in 96 and 53,000 M⁻¹s⁻¹. One more group, double the hit rate, triple the activity — which is the argument for spending at this stage rather than sampling harder at stage 04.</p>
+        <p>Every group carries a <em>target</em> pK<sub>a</sub>, not a textbook one. A glutamate placed as general base is 4.2 in water and whatever its environment dictates in the finished protein, and that difference is the difference between a catalyst and a binding site.</p>
+        <dl class="kv">
+          <dt>Emits</dt><dd>An optimised cluster, a ΔΔG ceiling, and a target pK<sub>a</sub> per ionisable group.</dd>
+          <dt>Trap</dt><dd class="trap">Emitting a geometry with no pK<sub>a</sub> target attached, which leaves stage 4 nothing to be scored against.</dd>
+        </dl>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="sn">03</div>
+      <div class="body">
+        <h3>Functional-group constraints — the hand-off object</h3>
+        <p>The obvious move is to strip the theozyme down to what a backbone can hold: residue identity, rotamer, and the implied backbone frame (N, C<sub>α</sub>, C) per group. <strong>Do not do this.</strong> It specifies the hand-off to the previous generation of consumer, and the two things it adds are the two things the current generation was built to stop requiring.</p>
+        <p>The RFdiffusion2 authors name both limitations of the residue-level interface directly: that for each functional group "the possible locations of the residue backbone must be enumerated by building side chain rotamers back from the functional group", and that "the location of the catalytic residues along the sequence must be specified in advance, which considerably limits the space of solutions which can be sampled". Their method takes sequence-agnostic descriptions of functional group locations with no inverse rotamer generation, and on a benchmark of 41 diverse active sites it scaffolds 41/41 against 16/41 for the prior state of the art.</p>
+        <p>Their ablation settles how much to supply, and the answer is less than seems safe. Comparing inferred rotamers and sequence indices against the <em>native</em> ones lifted from the real enzyme, and against random sampling: random is worst, reaching no in silico successes at all once the motif has four residue islands; and inferring both <strong>beats supplying the native values</strong>, which the authors point out would not be available for a novel reaction anyway. Handing over a rotamer is not a compatibility concession. It scores below handing over nothing, even when the rotamer is correct.</p>
+        <p>Three conditioning channels belong in the hand-off and are easy to miss. <strong>Partial ligands</strong> — supply only the transition-state atoms you trust and the model infers the rest of the conformer. <strong>Per-atom RASA</strong> — label each ligand atom buried or exposed to control how deeply that end of the substrate sits in the protein. <strong>The ORI token</strong> — a pseudo-atom giving the scaffold's approximate centre of mass relative to the ligand, which is how a charged end of the substrate is kept pointing at solvent. Backbone atoms are allowed in the motif as well, but as functional elements rather than frames: the published cysteine-hydrolase theozyme carries 3–4 backbone atoms beside the nucleophile purely to force a helix terminus whose dipole stabilises the oxyanion hole.</p>
+        <dl class="kv">
+          <dt>Emits</dt><dd>Functional-group atom coordinates with residue identities, roles, tolerances and pK<sub>a</sub> targets; the transition state as a partial ligand with per-atom RASA; an ORI pseudo-atom; and the residue-island count, which predicts how hard the case will be.</dd>
+          <dt>Trap</dt><dd class="trap">Over-specifying. Rotamers and indices score below inferred ones even when the values are native, and nothing in the output reveals the solutions they cost you.</dd>
+        </dl>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="sn">04</div>
+      <div class="body">
+        <h3>Backbone</h3>
+        <p>Atom-level scaffolding diffusion with the constraint atoms held and the rotamers and sequence positions left to the model, then ligand-aware sequence design, then all-atom structure prediction. The published reference settings are concrete: 100 backbones per case, eight sequences each from LigandMPNN conditioned on backbone, catalytic sidechains and ligand together, then five Chai-1 predictions per sequence — Chai-1 rather than AlphaFold2 because its sidechain interaction distances sit closer to the native reference distribution.</p>
+        <p>A design counts as an in silico success when every heavy atom of the catalytic residues falls within <strong>1.5 Å</strong> of the design, aligned on the N, C<sub>α</sub>, C of those same residues, for at least one sequence, and no two atoms come within 1.5 Å of the ligand. Add to that list packing, whether a substrate and product tunnel exists at all, and predicted pK<sub>a</sub> against the stage-02 target — the last one closing the loop most pipelines leave open.</p>
+        <p>Generative scaffolding is why this stage is no longer the bottleneck. You generate a backbone around the theozyme instead of searching the PDB for a natural scaffold that happens to match, which moves the limiting step upstream to stages 0 through 3.</p>
+        <dl class="kv">
+          <dt>Emits</dt><dd>Folded, sequence-designed candidates with motif RMSD, predicted pK<sub>a</sub>, tunnel geometry and a product-affinity margin.</dd>
+          <dt>Trap</dt><dd class="trap">Scoring only transition-state binding. A site that binds the TS beautifully also binds the product.</dd>
+        </dl>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="sn">05</div>
+      <div class="body">
+        <h3>Evolution</h3>
+        <p>Assume the design clears the assay floor and no more. That band is moving — the zinc hydrolase in section 07 reached 53,000 M⁻¹s⁻¹ with no evolution at all — but the structure of the argument survives the numbers improving. KE07 to HG3.17 was roughly 10<sup>5</sup> from directed evolution, not from design, and the honest architecture treats computation as the step that gets you above detection and evolution as the step that supplies catalysis.</p>
+        <p>Which means the whole pipeline should be tuned for <em>yield of detectable variants</em>, not for the quality of its best single prediction. Those are different objectives and they favour different choices at every stage.</p>
+        <dl class="kv">
+          <dt>Emits</dt><dd>Measured k<sub>cat</sub>/K<sub>M</sub>, and the mechanism that turned out to be right.</dd>
+          <dt>Trap</dt><dd class="trap">Treating a 10<sup>3</sup> design as a failure. It is the expected result and the intended input to this stage.</dd>
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2><span class="num">04</span>The two hand-off schemas</h2>
+    <p class="deck">Stage 1 to stage 2, and stage 3 to stage 4. Fix these two and the stages become independently replaceable.</p>
+
+    <p class="schema-label">TS record — emitted by stage 1</p>
+<pre><b>ts_record</b>
+  <b>mechanism_id</b>        <i>str</i>       <i># which enumerated path</i>
+  <b>step_index</b>          <i>int</i>       <i># position in the step sequence</i>
+  <b>rate_determining</b>    <i>bool</i>
+  <b>geometry</b>            <i>xyz</i>       <i># model system, core + one shell</i>
+  <b>imaginary_modes</b>     <i>int</i>       <i># must be 1</i>
+  <b>irc_endpoints</b>       <i>xyz, xyz</i> <i># verified against intended reaction</i>
+  <b>bond_orders</b>         <i>map</i>       <i># breaking and forming bonds</i>
+  <b>esp_grid</b>            <i>array</i>     <i># electrostatic potential</i>
+  <b>delta_mu</b>            <i>vec3</i>      <i># reactant complex → TS; the design target</i>
+  <b>geom_uncertainty</b>    <i>float</i>     <i># spread across functionals, Å</i>
+  <b>barrier</b>             <i>float, float</i>  <i># value, method-level error</i>
+</pre>
+
+    <p class="schema-label">Atom constraint set — emitted by stage 3</p>
+<pre><b>atom_constraint_set</b>
+  <b>mechanism_id</b>        <i>str</i>
+  <b>theozyme_id</b>         <i>str</i>
+  <b>ddg_ceiling</b>         <i>float</i>     <i># cluster interaction energy, kcal/mol</i>
+  <b>residue_islands</b>     <i>int</i>       <i># contiguous catalytic segments — difficulty proxy</i>
+
+  <b>groups</b>              <i>list of:</i>
+    <b>residue</b>           <i>enum</i>      <i># ASP GLU HIS SER CYS LYS ARG ASN TYR …</i>
+    <b>atoms</b>             <i>list of:</i>  <i># functional atoms; backbone atoms allowed</i>
+      <b>name</b>            <i>str</i>       <i># OG, NE2, OD1, NZ, SG — or N/CA/C as a dipole cue</i>
+      <b>xyz</b>             <i>vec3</i>
+      <b>tolerance</b>       <i>float</i>     <i># positional slack, Å</i>
+    <b>role</b>              <i>enum</i>      <i># base | nucleophile | donor | metal_ligand | dipole</i>
+    <b>pka_target</b>        <i>float?</i>    <i># required of stage 04, scored there</i>
+
+  <b>ligand</b>              <i>mol</i>       <i># the transition-state geometry</i>
+    <b>partial</b>           <i>bool</i>      <i># true → model infers the rest of the conformer</i>
+    <b>rasa</b>              <i>map</i>       <i># per-atom burial target, 0 buried → 1 exposed</i>
+  <b>ori</b>                 <i>vec3</i>      <i># scaffold centre of mass, relative to ligand</i>
+  <b>metal</b>               <i>enum?</i>     <i># ZN MG MN FE, with coordination geometry</i>
+  <b>product_margin_min</b>  <i>float</i>     <i># required ΔΔG gap, TS vs product</i>
+
+  <i># deprecated — these score BELOW inference, even at native values</i>
+  <b>rotamer</b>             <i>chi angles?</i>
+  <b>frame</b>               <i>N, CA, C?</i>
+  <b>sequence_index</b>      <i>int?</i>
+</pre>
+    <p class="measure"><code>product_margin_min</code> is the field usually missing. It is the only place in the specification where turnover is represented, and without it the pipeline optimises a quantity (k<sub>cat</sub>/K<sub>M</sub>) that a dead-end complex satisfies perfectly well. The three deprecated fields are the ones usually present and shouldn't be — not because a newer interface supersedes them, but because the measured success rate is higher without them.</p>
+  </section>
+
+  <section>
+    <h2><span class="num">05</span>Where it breaks</h2>
+    <p class="deck">Ranked by expected cost, not by how often they are discussed.</p>
+    <div class="fail-scroll">
+    <table>
+      <caption>Fatal failures invalidate the run. An open loop means two stages depend on each other and the specification does not connect them. A silent filter discards work without a diagnostic. Three of the five only surface in the wet lab, months downstream — which is the argument for cheap proxies at stage 04, not better judgement at stage 00.</caption>
+      <thead>
+        <tr><th class="rank"></th><th class="mode">Failure</th><th class="sev">Kind</th><th>Mitigation</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="rank">1</td>
+          <td class="mode">Wrong mechanism<span class="where">arises 00 · caught 05</span></td>
+          <td class="sev"><span class="pill fatal">Fatal</span></td>
+          <td>Parallelism, not cleverness. Carry every enumerated path through stage 04 and let the assay choose. Poisons a permanently cached TS record if you commit early.</td>
+        </tr>
+        <tr>
+          <td class="rank">2</td>
+          <td class="mode">Solution TS ≠ enzymic TS<span class="where">arises 01 · caught 05</span></td>
+          <td class="sev"><span class="pill fatal">Fatal</span></td>
+          <td>Unfixable without an enzyme. Design to the direction of Δμ, which the mechanism fixes, rather than to bond lengths, which it does not. Widen complementarity across the plausible region of the More O'Ferrall–Jencks diagram instead of sharpening it onto one point.</td>
+        </tr>
+        <tr>
+          <td class="rank">3</td>
+          <td class="mode">No turnover<span class="where">arises 04 · caught 05</span></td>
+          <td class="sev"><span class="pill fatal">Fatal</span></td>
+          <td>Add <code>product_margin_min</code> as a hard filter, not a tiebreak. The framework optimises TS binding and is structurally blind to product release.</td>
+        </tr>
+        <tr>
+          <td class="rank">4</td>
+          <td class="mode">Over-specified hand-off<span class="where">arises 03 · caught never</span></td>
+          <td class="sev"><span class="pill silent">Silent filter</span></td>
+          <td>Supplying rotamers and sequence indices the model would infer removes solutions and leaves no trace that they existed. The residue-level interface scaffolded 16/41 benchmark sites where the atom-level one reached 41/41; inference beats even the <em>native</em> rotamer and index taken from the real enzyme, and random sampling reaches zero successes at four residue islands. Send less.</td>
+        </tr>
+        <tr>
+          <td class="rank">5</td>
+          <td class="mode">pK<sub>a</sub> not delivered<span class="where">arises 02 · caught 04</span></td>
+          <td class="sev"><span class="pill loop">Open loop</span></td>
+          <td>Carry <code>pka_target</code> on every ionisable group and score it at stage 04. Return failures to stage 02 for re-placement rather than discarding the design.</td>
+        </tr>
+      </tbody>
+    </table>
+    </div>
+  </section>
+
+  <section>
+    <h2><span class="num">06</span>Execution</h2>
+    <p class="deck">The six stages share no resource profile, no failure mode and no timescale. A uniform runner is the wrong shape for them, and the division that matters is not where the stages fall but where the cache does.</p>
+
+    <div class="fail-scroll">
+    <table class="exec">
+      <caption>Unit cost is per saddle point, per theozyme, per backbone. Parallelism is across units, never within one.</caption>
+      <thead>
+        <tr><th class="rank"></th><th>Stage</th><th>Runs on</th><th>Unit cost</th><th>Parallel</th><th>How it fails</th></tr>
+      </thead>
+      <tbody>
+        <tr><td class="rank">00</td><td class="st">Enumeration</td><td>Reaction templates, RDKit</td><td class="cost">seconds</td><td>n/a</td><td>Silently, by omission. Still human-in-the-loop</td></tr>
+        <tr><td class="rank">01</td><td class="st">Saddle point</td><td>ORCA, Psi4, Q-Chem</td><td class="cost">CPU-hours → days</td><td>across paths only</td><td>Constantly. SCF non-convergence, wrong saddle, IRC landing somewhere else</td></tr>
+        <tr><td class="rank">02</td><td class="st">Theozyme</td><td>Same QM stack, constrained</td><td class="cost">CPU-hours</td><td>across placements</td><td>Converges on a geometry no protein can present</td></tr>
+        <tr><td class="rank">03</td><td class="st">Atom constraints</td><td>No standard tool</td><td class="cost">seconds</td><td>trivially</td><td>Silently, by over-specification</td></tr>
+        <tr><td class="rank">04</td><td class="st">Backbone</td><td>RFdiffusion2 → LigandMPNN → Chai-1 (100 × 8 × 5 per case)</td><td class="cost">GPU-minutes</td><td>embarrassingly</td><td>Cheaply and visibly. Resample</td></tr>
+        <tr><td class="rank">05</td><td class="st">Evolution</td><td>Wet lab</td><td class="cost">months</td><td>a plate at a time</td><td>Expensively, and it is the only honest test</td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <div class="split after-table">
+      <div class="panel has">
+        <h3>Durable — compute once, keep</h3>
+        <ul>
+          <li><b>Stages 00–02</b><span>A TS record is chemistry. It does not go stale when the generative model is replaced, and it is reusable by every campaign that ever touches this reaction.</span></li>
+          <li><b>Where the CPU-days go</b><span>And where a wrong answer poisons everything built on top of it. Version these and regenerate them deliberately, never casually.</span></li>
+        </ul>
+      </div>
+      <div class="panel">
+        <h3>Disposable — rebuild each release</h3>
+        <ul>
+          <li><b>Stages 03–04</b><span>Minutes on a GPU, infinitely resamplable, and bound to whichever model is current. One benchmark moved from 16/41 to 41/41 inside a single release cycle.</span></li>
+          <li><b>Rebuild, do not preserve</b><span>Anything downstream of the hand-off should be assumed obsolete within months. Storing it is worse than storing nothing, because it invites reuse.</span></li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="consequence">
+      <p>Compute is dominated by stage 01. Wall clock is dominated by stage 05. These are different bottlenecks and they pull opposite ways: the expensive stage should be run once and hoarded, the cheap stage should be run wastefully and discarded.</p>
+      <p>What that describes is not a pipeline. It is <strong>a cache in front of a sampler</strong>, feeding a consumer orders of magnitude slower than either of them. Build the TS record store first. The rest is a job you re-run.</p>
+    </div>
+  </section>
+
+  <section class="closing">
+    <h2><span class="num">07</span>One scope correction</h2>
+    <div class="measure">
+      <p class="big-claim">"Creates its backbone", singular, is the wrong output.</p>
+      <p>The system emits a <strong>ranked library</strong>: every mechanism × every surviving theozyme × thousands of scaffolds, filtered and ordered. Single-design thinking is most of why early de novo work read as worse than it actually was — a pipeline judged on its best prediction is tuned differently from one judged on how many detectable variants it puts on a plate, and only the second objective matches what stage 5 needs.</p>
+      <p>Five published campaigns put numbers on it. Every one was a plate or half a plate, and the hit rate ran between three and eleven percent — which is what "ranked library" has to mean in practice.</p>
+    </div>
+
+    <div class="fail-scroll after-table">
+    <table class="camp">
+      <caption>Designs from an atom-level model, screened without directed evolution. Theozymes came either from a crystal structure or from a DFT saddle point — both routes produced active enzymes.</caption>
+      <thead>
+        <tr><th>Reaction</th><th>Theozyme from</th><th>Screened</th><th>Active</th><th>Best k<sub>cat</sub>/K<sub>M</sub></th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Retroaldolase</td><td>Crystal structure, PDB 5AN7</td><td class="nc">96</td><td class="nc">4</td><td class="best">6.34 M⁻¹s⁻¹</td></tr>
+        <tr><td>Cysteine hydrolase</td><td>Crystal structure, PDB 1PPN</td><td class="nc">48</td><td class="nc">several</td><td class="best">248 M⁻¹s⁻¹</td></tr>
+        <tr><td>Zn hydrolase, 4MU-butyrate</td><td>DFT saddle point</td><td class="nc">96</td><td class="nc">3</td><td class="best">77 M⁻¹s⁻¹</td></tr>
+        <tr><td>Zn hydrolase, 4MU-phenylacetate</td><td>DFT saddle point</td><td class="nc">96</td><td class="nc">5</td><td class="best">16,000 M⁻¹s⁻¹</td></tr>
+        <tr><td>Zn hydrolase, same + general base</td><td>DFT saddle point</td><td class="nc">96</td><td class="nc">11</td><td class="best">53,000 M⁻¹s⁻¹</td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <div class="measure after-table">
+      <p>Nothing here was evolved. These are design hit rates, and the last two rows differ by one glutamate — the strongest available argument that the cheapest improvement is a better theozyme, not more sampling.</p>
+      <p class="big-claim">The output is a plate, not a protein.</p>
+    </div>
+  </section>
+
+  <footer>
+    <p>Pipeline specification · draft for review</p>
+    <p class="cite">The stage 03 interface, the AME benchmark figures, the 1.5 Å success criterion, the rotamer and index ablation and all kinetics follow Ahern et al., <a href="https://doi.org/10.1038/s41592-025-02975-x">Atom-level enzyme active site scaffolding using RFdiffusion2</a>, <i>Nature Methods</i> 2025, read in full via PubMed Central (PMC12791007). The Supplementary Methods were not read: the per-residue-island ablation table, the theozyme preparation details and the design-campaign filters live there. Everything about stages 00–02, the turnover constraint and the durable/disposable split is argument, not citation.</p>
+  </footer>
+</div>
+</body>
+</html>

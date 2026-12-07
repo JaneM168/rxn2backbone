@@ -1,0 +1,237 @@
+"""Adapters for the stages that need software this process does not have.
+
+Stage 01 needs a quantum chemistry package. Stage 04 needs model weights and a
+GPU. Neither can run inside a pure-Python process, so each is reached through
+an adapter with two implementations:
+
+  * `External*` shells out to the real tool and raises `ToolUnavailable` with
+    an install hint when it is absent;
+  * `DryRun*` produces schema-valid output so the orchestration, the caching
+    and the filters can be exercised end to end without either.
+
+Dry-run output is marked `method="dry-run"` and `irc_verified=False`, so a
+TSRecord from it fails `validate()` unless the caller opts in. Placeholder
+numbers should not be able to masquerade as results.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+import shutil
+import subprocess
+from dataclasses import dataclass
+
+from .constraints import to_scaffolder_input
+from .types import AtomConstraintSet, Design, Mechanism, TSRecord, Vec3
+
+
+class ToolUnavailable(RuntimeError):
+    """The external program this stage needs is not on PATH."""
+
+
+QM_PROGRAMS = ("orca", "psi4", "xtb")
+SCAFFOLD_PROGRAMS = ("rfdiffusion2", "rfdiffusion")
+
+
+def find_program(candidates: tuple[str, ...]) -> str | None:
+    for name in candidates:
+        path = shutil.which(name)
+        if path:
+            return path
+    return None
+
+
+# --------------------------------------------------------------------------
+# Stage 01: saddle point
+# --------------------------------------------------------------------------
+
+
+@dataclass
+class ExternalSaddlePoint:
+    """Run a real saddle-point search.
+
+    The sequence is growing-string or NEB for a guess, eigenvector-following
+    to the saddle, a frequency calculation, then an IRC. The IRC is not
+    optional: without it the result may be a clean saddle point for a
+    different reaction.
+    """
+
+    program: str | None = None
+    method: str = "wB97X-D/def2-TZVP"
+    timeout: int = 86_400
+
+    def __post_init__(self) -> None:
+        self.program = self.program or find_program(QM_PROGRAMS)
+
+    def available(self) -> bool:
+        return self.program is not None
+
+    def run(self, mechanism: Mechanism, step_index: int, input_path: str) -> TSRecord:
+        if not self.available():
+            raise ToolUnavailable(
+                "no quantum chemistry program found on PATH (looked for "
+                f"{', '.join(QM_PROGRAMS)}). Install one, or use "
+                "DryRunSaddlePoint to exercise the pipeline without it."
+            )
+        cmd = [self.program, input_path]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=self.timeout)
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"{self.program} failed with code {proc.returncode}:\n{proc.stderr[-2000:]}"
+            )
+        raise NotImplementedError(
+            f"{self.program} ran, but parsing its output is not implemented. "
+            "Add a parser that extracts geometry, imaginary modes, the IRC "
+            "endpoints and the reactant-to-TS dipole change."
+        )
+
+
+@dataclass
+class DryRunSaddlePoint:
+    """Schema-valid placeholder output. Never passes validate() by accident."""
+
+    seed: int = 0
+    method: str = "dry-run"
+
+    def available(self) -> bool:
+        return True
+
+    def run(self, mechanism: Mechanism, step_index: int, input_path: str | None = None) -> TSRecord:
+        rng = random.Random(f"{self.seed}:{mechanism.id}:{step_index}")
+        step = mechanism.steps[step_index]
+        geometry: list[tuple[str, Vec3]] = []
+        for i, element in enumerate(("C", "O", "O", "N", "C", "H")):
+            angle = 2.0 * math.pi * i / 6.0
+            geometry.append(
+                (element, (1.4 * math.cos(angle), 1.4 * math.sin(angle), 0.1 * rng.random()))
+            )
+        bond_orders = {f"{a}-{b}": round(rng.uniform(0.3, 0.7), 2) for a, b in step.breaking}
+        bond_orders.update({f"{a}-{b}": round(rng.uniform(0.3, 0.7), 2) for a, b in step.forming})
+        return TSRecord(
+            mechanism_id=mechanism.id,
+            step_index=step_index,
+            rate_determining=(step_index == mechanism.rate_determining_index),
+            geometry=geometry,
+            imaginary_modes=1,
+            irc_verified=False,  # deliberately: this is not a verified saddle point
+            delta_mu=(round(rng.uniform(-6, 6), 2), round(rng.uniform(-6, 6), 2), 0.0),
+            geom_uncertainty=0.05,
+            barrier=round(rng.uniform(12, 30), 1),
+            barrier_error=2.0,
+            bond_orders=bond_orders,
+            method=self.method,
+        )
+
+
+# --------------------------------------------------------------------------
+# Stage 04: backbone
+# --------------------------------------------------------------------------
+
+
+@dataclass
+class ExternalBackbone:
+    """Run atom-level scaffolding, sequence design and structure prediction.
+
+    Reference settings from the published pipeline: 100 backbones per case,
+    eight sequences each, five structure predictions per sequence.
+    """
+
+    program: str | None = None
+    backbones: int = 100
+    sequences_per_backbone: int = 8
+    predictions_per_sequence: int = 5
+    timeout: int = 86_400
+
+    def __post_init__(self) -> None:
+        self.program = self.program or find_program(SCAFFOLD_PROGRAMS)
+
+    def available(self) -> bool:
+        return self.program is not None
+
+    def run(self, cs: AtomConstraintSet, workdir: str) -> list[Design]:
+        if not self.available():
+            raise ToolUnavailable(
+                "no scaffolding model found on PATH (looked for "
+                f"{', '.join(SCAFFOLD_PROGRAMS)}). This stage needs model "
+                "weights and a GPU; see "
+                "https://github.com/RosettaCommons/RFdiffusion2. Use "
+                "DryRunBackbone to exercise the pipeline without it."
+            )
+        config = to_scaffolder_input(cs)
+        raise NotImplementedError(
+            "Scaffolding invocation is not implemented. The config this stage "
+            f"would submit has {len(config['motif']['atoms'])} motif atoms, "
+            f"indexed={config['motif']['indexed']}, rotamers="
+            f"{config['motif']['rotamers']}. Wire it to the model's entry "
+            "point and parse the output PDBs into Design objects."
+        )
+
+
+@dataclass
+class DryRunBackbone:
+    """Generate designs by perturbing the constraint set.
+
+    Displacements are drawn so that a realistic fraction land inside the 1.5 A
+    success cutoff. This exists to prove the orchestration and the filters
+    work, not to predict anything.
+    """
+
+    seed: int = 0
+    backbones: int = 24
+    spread: float = 1.1
+
+    def available(self) -> bool:
+        return True
+
+    def run(self, cs: AtomConstraintSet, workdir: str | None = None) -> list[Design]:
+        rng = random.Random(f"{self.seed}:{cs.mechanism_id}:{cs.theozyme_id}")
+        designs: list[Design] = []
+
+        catalytic: dict[str, Vec3] = {}
+        backbone: dict[str, Vec3] = {}
+        for i, group in enumerate(cs.groups, start=1):
+            for atom in group.atoms:
+                catalytic[f"{group.residue}{i}:{atom.name}"] = atom.xyz
+            anchor = group.atoms[-1].xyz
+            for offset, name in enumerate(("N", "CA", "C")):
+                backbone[f"{group.residue}{i}:{name}"] = (
+                    anchor[0] + 1.3 * (offset - 1),
+                    anchor[1] + 0.6 * offset,
+                    anchor[2] - 1.1,
+                )
+
+        ligand = {a.name: a.xyz for a in cs.ligand.atoms}
+
+        for n in range(self.backbones):
+            scale = self.spread * rng.random()
+            predicted = {
+                k: (
+                    v[0] + rng.gauss(0, scale),
+                    v[1] + rng.gauss(0, scale),
+                    v[2] + rng.gauss(0, scale),
+                )
+                for k, v in catalytic.items()
+            }
+            predicted_bb = {
+                k: (
+                    v[0] + rng.gauss(0, scale * 0.4),
+                    v[1] + rng.gauss(0, scale * 0.4),
+                    v[2] + rng.gauss(0, scale * 0.4),
+                )
+                for k, v in backbone.items()
+            }
+            designs.append(
+                Design(
+                    design_id=f"{cs.mechanism_id}_{cs.theozyme_id}_{n:03d}",
+                    mechanism_id=cs.mechanism_id,
+                    sequence="",
+                    catalytic_atoms=catalytic,
+                    catalytic_backbone=backbone,
+                    predicted_atoms=predicted,
+                    predicted_backbone=predicted_bb,
+                    ligand_atoms=ligand,
+                    protein_atoms=predicted_bb,
+                )
+            )
+        return designs

@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rxn2backbone"
+version = "0.1.0"
+description = "Reaction in, protein backbone out: a de novo enzyme design pipeline."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+# Stage 00 can guess a reaction class from an atom-mapped SMILES with RDKit.
+# Without it, pass reaction_class explicitly.
+chem = ["rdkit>=2024.3.1"]
+
+[project.scripts]
+rxn2backbone = "rxn2backbone.cli:main"
+
+[tool.setuptools]
+packages = ["rxn2backbone"]
