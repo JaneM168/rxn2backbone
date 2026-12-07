@@ -3,18 +3,10 @@
 Reaction in, protein backbone out.
 
 The design behind this — what each stage emits, where the chain breaks, and
-why the stage-03 hand-off is shaped the way it is — is written up in
-[`reaction-to-backbone.html`](reaction-to-backbone.html). GitHub serves HTML
-as source, so clone the repo and open that file in a browser:
-
-```bash
-git clone https://github.com/JaneM168/rxn2backbone && \
-  open rxn2backbone/reaction-to-backbone.html   # xdg-open on Linux
-```
-
-A hosted copy is at
-[claude.ai/artifact/Avk1JoXh5DJH1tsKMqSw9h](https://claude.ai/artifact/Avk1JoXh5DJH1tsKMqSw9h),
-which needs access; the file in this repo is the same content and needs none.
+why the stage-03 hand-off is shaped the way it is — is written up at
+**[janem168.github.io/rxn2backbone](https://janem168.github.io/rxn2backbone/)**.
+Its source is [`reaction-to-backbone.html`](reaction-to-backbone.html) in this
+repo, which GitHub serves as source rather than rendering.
 
 No dependencies. Python 3.11+.
 
