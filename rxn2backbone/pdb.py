@@ -81,20 +81,32 @@ def read_pdb(path: str) -> list[PDBAtom]:
 
 
 def _select(
-    atoms: Sequence[PDBAtom], positions: Iterable[CatalyticPosition]
+    atoms: Sequence[PDBAtom],
+    positions: Iterable[CatalyticPosition],
+    *,
+    measure_backbone_at: Iterable[CatalyticPosition] = (),
 ) -> tuple[dict[str, Vec3], dict[str, Vec3]]:
-    """Split the named residues into (all heavy atoms, backbone N/CA/C)."""
+    """Split the named residues into (measured atoms, atoms to fit on).
+
+    Normally the sidechain is what we measure and N/CA/C is what we fit on.
+    A dipole group inverts that: its backbone atoms *are* the functional
+    element -- an oxyanion hole formed by the local helix dipole has no
+    sidechain to speak of -- so for those positions the backbone is measured
+    and kept out of the fit, which is what makes the measurement mean
+    anything. Its placement is then scored against the frame set by the
+    sidechain-bearing residues, which is the thing that has to be right.
+    """
     wanted = set(positions)
+    measured_backbone = {tuple(p) for p in measure_backbone_at}
     heavy: dict[str, Vec3] = {}
     backbone: dict[str, Vec3] = {}
     for atom in atoms:
         if atom.position not in wanted or atom.element == "H":
             continue
         label = f"{atom.chain}{atom.resseq}:{atom.name}"
-        if atom.name in BACKBONE:
+        if atom.name in BACKBONE and atom.position not in measured_backbone:
             backbone[label] = atom.xyz
         else:
-            # Only sidechain atoms are measured; the backbone is what we fit on.
             heavy[label] = atom.xyz
     return heavy, backbone
 
@@ -106,6 +118,7 @@ def design_from_pdbs(
     design_pdb: str,
     prediction_pdb: str,
     catalytic_positions: Sequence[CatalyticPosition],
+    dipole_positions: Sequence[CatalyticPosition] = (),
     ligand_resnames: Sequence[str] = (),
     sequence: str = "",
 ) -> Design:
@@ -115,20 +128,37 @@ def design_from_pdbs(
     not supply those positions to the model -- it chooses them -- so they come
     back from its output metadata and have to be passed in here.
 
+    `dipole_positions` is the subset of those positions holding a dipole
+    group, whose N/CA/C are measured rather than fitted on. They must also
+    appear in `catalytic_positions`.
+
     The two files must use the same numbering for the catalytic residues,
     which is the normal case when the prediction is folded from the designed
     sequence.
     """
+    stray = {tuple(p) for p in dipole_positions} - {tuple(p) for p in catalytic_positions}
+    if stray:
+        raise PDBError(
+            f"{design_id}: dipole positions {sorted(stray)} are not among the "
+            "catalytic positions; a dipole group is a catalytic position whose "
+            "backbone is measured, not a separate list"
+        )
+
     design_atoms = parse_pdb(design_pdb)
     predicted_atoms = parse_pdb(prediction_pdb)
 
-    cat, cat_bb = _select(design_atoms, catalytic_positions)
-    pred, pred_bb = _select(predicted_atoms, catalytic_positions)
+    cat, cat_bb = _select(
+        design_atoms, catalytic_positions, measure_backbone_at=dipole_positions
+    )
+    pred, pred_bb = _select(
+        predicted_atoms, catalytic_positions, measure_backbone_at=dipole_positions
+    )
 
     if not cat:
         raise PDBError(
-            f"{design_id}: no sidechain atoms at {list(catalytic_positions)} in the "
-            "design. Check the chain and residue numbers from the model's output."
+            f"{design_id}: no measurable atoms at {list(catalytic_positions)} in "
+            "the design. Check the chain and residue numbers from the model's "
+            "output."
         )
     shared = set(cat) & set(pred)
     if not shared:
@@ -138,9 +168,15 @@ def design_from_pdbs(
             f"{sorted(pred)[:4]}... -- are they numbered the same?"
         )
     if len(set(cat_bb) & set(pred_bb)) < 3:
+        detail = ""
+        if dipole_positions:
+            detail = (
+                f" Dipole positions {sorted(tuple(p) for p in dipole_positions)} "
+                "are measured, not fitted on, so their N/CA/C do not count here."
+            )
         raise PDBError(
             f"{design_id}: fewer than 3 shared backbone atoms to align on "
-            f"({sorted(set(cat_bb) & set(pred_bb))})"
+            f"({sorted(set(cat_bb) & set(pred_bb))}).{detail}"
         )
 
     ligand_set = {r.upper() for r in ligand_resnames}
@@ -171,10 +207,34 @@ def design_from_pdbs(
 def expected_residues(cs: AtomConstraintSet) -> list[str]:
     """Residue identities the model is expected to place, in motif order.
 
-    Useful for checking that an output actually contains the constellation
-    that was asked for, rather than something that merely folded.
+    Every group, dipole groups included. A dipole group is handed to the
+    scaffolder like any other part of the motif, so leaving it out here means
+    requesting an oxyanion hole and then never checking it arrived.
     """
-    return [g.residue for g in cs.groups if g.role is not Role.DIPOLE]
+    return [g.residue for g in cs.groups]
+
+
+def dipole_flags(cs: AtomConstraintSet) -> list[bool]:
+    """Which entries of `expected_residues` are dipole groups, in motif order."""
+    return [g.role is Role.DIPOLE for g in cs.groups]
+
+
+def split_positions(
+    cs: AtomConstraintSet, catalytic_positions: Sequence[CatalyticPosition]
+) -> list[CatalyticPosition]:
+    """The subset of `catalytic_positions` that holds dipole groups.
+
+    Positions are given in motif order, so the dipole ones are picked out by
+    index. Pass the result as `design_from_pdbs(dipole_positions=...)`.
+    """
+    flags = dipole_flags(cs)
+    if len(catalytic_positions) != len(flags):
+        raise PDBError(
+            f"{len(catalytic_positions)} positions given but the constraint set "
+            f"names {len(flags)} groups; positions must be in motif order, one "
+            "per group, dipole groups included"
+        )
+    return [tuple(p) for p, is_dipole in zip(catalytic_positions, flags) if is_dipole]
 
 
 def verify_constellation(

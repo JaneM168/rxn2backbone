@@ -44,9 +44,11 @@ from .pdb import (
     PDBAtom,
     PDBError,
     design_from_pdbs,
+    dipole_flags,
     expected_residues,
     parse_pdb,
     read_pdb,
+    split_positions,
     verify_constellation,
 )
 from .pipeline import PipelineResult, run
@@ -97,6 +99,7 @@ __all__ = [
     "build_constraint_set",
     "catalytic_rmsd",
     "design_from_pdbs",
+    "dipole_flags",
     "enumerate_mechanisms",
     "expected_residues",
     "make_dipole_group",
@@ -107,6 +110,7 @@ __all__ = [
     "run",
     "screen",
     "screen_all",
+    "split_positions",
     "success_rate",
     "to_json",
     "to_scaffolder_input",

@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 
 from .constraints import to_scaffolder_input, write_motif_pdb
 from .filters import CATALYTIC_RMSD_CUTOFF, LIGAND_CLASH_CUTOFF
-from .pdb import expected_residues
+from .pdb import dipole_flags, expected_residues
 from .types import AtomConstraintSet, Role, to_json
 
 
@@ -165,10 +165,11 @@ Pairs each designed backbone with its predicted structures, rebuilds Design
 objects and applies the success criteria.
 
 --positions is a JSON map from design id to the catalytic residue positions
-the scaffolding model chose, as [[chain, resseq], ...]. The model picks those
-indices -- we deliberately do not supply them -- so they come from its output
-metadata. Without that file nothing downstream can know which residues were
-meant to be catalytic.
+the scaffolding model chose, as [[chain, resseq], ...], one per motif group in
+motif order, dipole groups included. The model picks those indices -- we
+deliberately do not supply them -- so they come from its output metadata.
+Without that file nothing downstream can know which residues were meant to be
+catalytic.
 """
 from __future__ import annotations
 
@@ -180,7 +181,13 @@ import sys
 
 try:
     from rxn2backbone.filters import screen_all
-    from rxn2backbone.pdb import PDBError, design_from_pdbs, parse_pdb, verify_constellation
+    from rxn2backbone.pdb import (
+        PDBError,
+        design_from_pdbs,
+        parse_pdb,
+        split_positions,
+        verify_constellation,
+    )
     from rxn2backbone.types import constraint_set_from_dict
 except ImportError:
     sys.exit(
@@ -237,6 +244,9 @@ def main() -> int:
                     design_pdb=design_text,
                     prediction_pdb=pred_text,
                     catalytic_positions=[tuple(p) for p in cat_positions],
+                    # A dipole group's N/CA/C are the functional element, so
+                    # they are measured rather than fitted on.
+                    dipole_positions=split_positions(cs, cat_positions),
                     ligand_resnames=[cs.ligand.name[:3].upper()],
                 )
             )
@@ -303,10 +313,11 @@ Sampling depth is {backbones} backbones x {sequences} sequences x
 ## The one thing you must supply
 
 Step 4 needs `outputs/catalytic_positions.json`, mapping each design id to
-where the catalytic residues ended up:
+where the catalytic residues ended up -- one entry per motif group, in motif
+order, dipole groups included:
 
 ```json
-{{"design_0001": [["A", 42], ["A", 71], ["A", 110]]}}
+{{"design_0001": {positions_example}}}
 ```
 
 The scaffolding model chooses those indices. This pipeline deliberately does
@@ -320,6 +331,8 @@ The expected residues, in motif order, are: {residues}.
 if it does not, because a wrong mapping otherwise produces a good-looking
 RMSD against the wrong sidechains.
 
+{dipole_note}
+
 ## Screening
 
 `screen.py` runs on CPU and needs only this package. A design succeeds when
@@ -332,6 +345,17 @@ Output: `outputs/screen/ranked.csv`, passing designs first, plus
 
 {margin_note}
 """
+
+DIPOLE_NOTE = """{subject} a dipole group: backbone atoms held as a functional
+element rather than as a frame for a sidechain, which is how an oxyanion hole
+gets its helix dipole. Their N, CA and C are *measured* against the frame set
+by the sidechain-bearing residues, and are deliberately kept out of the fit --
+fitting on them would absorb their own error into the superposition and make
+their placement unfalsifiable. They still need a position in the file above."""
+
+NO_DIPOLE_NOTE = """This theozyme has no dipole groups: every catalytic
+position carries a sidechain, so the sidechains are measured and their N, CA
+and C are what the fit is done on."""
 
 MARGIN_NOTE = """## Turnover
 
@@ -363,6 +387,7 @@ def write_bundle(
     )
 
     residues = expected_residues(cs)
+    dipoles = [r for r, flag in zip(residues, dipole_flags(cs)) if flag]
     config = {
         "mechanism": cs.mechanism_id,
         "theozyme": cs.theozyme_id,
@@ -382,6 +407,7 @@ def write_bundle(
             "groups": len(cs.groups),
             "residue_islands": cs.residue_islands,
             "expected_residues": residues,
+            "dipole_groups": dipoles,
             "indexed": False,
             "rotamers": "infer",
             "sequence_indices": "infer",
@@ -442,6 +468,20 @@ def write_bundle(
             predictions=spec.predictions_per_sequence,
             total=spec.total_predictions,
             residues=", ".join(residues),
+            positions_example=json.dumps(
+                [["A", 20 * (i + 1) + 1] for i in range(len(residues))]
+            ),
+            dipole_note=(
+                DIPOLE_NOTE.format(
+                    subject=(
+                        f"{dipoles[0]} is"
+                        if len(dipoles) == 1
+                        else f"{', '.join(dipoles)} are each"
+                    )
+                )
+                if dipoles
+                else NO_DIPOLE_NOTE
+            ),
             rmsd=CATALYTIC_RMSD_CUTOFF,
             clash=LIGAND_CLASH_CUTOFF,
             margin_note=MARGIN_NOTE.format(margin=cs.product_margin_min),

@@ -33,8 +33,10 @@ from rxn2backbone.bundle import BUNDLE_FILES, JobSpec, write_bundle  # noqa: E40
 from rxn2backbone.pdb import (  # noqa: E402
     PDBError,
     design_from_pdbs,
+    dipole_flags,
     expected_residues,
     parse_pdb,
+    split_positions,
     verify_constellation,
 )
 from rxn2backbone.constraints import TheozymeError, minimal_atom_names  # noqa: E402
@@ -777,6 +779,139 @@ class TestCLIBundle(unittest.TestCase):
             )
             self.assertEqual(code, 0)
             self.assertTrue(os.path.exists(os.path.join(tmp, "manifest.json")))
+
+
+class TestDipoleGroups(unittest.TestCase):
+    """A dipole group's backbone is the functional element, so it is measured."""
+
+    POSITIONS = [("A", 1), ("A", 2), ("A", 3), ("A", 4), ("A", 5)]
+
+    def _cs(self):
+        return examples.cysteine_hydrolase()
+
+    def _pair(self, dipole_shift=0.0, sidechain_shift=0.0):
+        """Design and prediction over the full five-group constellation."""
+        residues = ("CYS", "HIS", "ASN", "GLN", "GLY")
+        # The dipole group is N/CA/C only: no sidechain to fall back on, which
+        # is exactly why it was invisible to screening before.
+        design = [
+            r for r in _triad(residues=residues)
+            if not (r[3] == "GLY" and r[2] not in ("N", "CA", "C"))
+        ]
+        moved = []
+        for r in design:
+            dx = 0.0
+            if r[3] == "GLY":
+                dx = dipole_shift
+            elif r[2] not in ("N", "CA", "C"):
+                dx = sidechain_shift
+            moved.append(
+                (r[0], r[1], r[2], r[3], r[4], r[5],
+                 (r[6][0] + dx, r[6][1], r[6][2]), r[7])
+            )
+        return _pdb(design), _pdb(moved)
+
+    def test_expected_residues_includes_the_dipole_group(self):
+        cs = self._cs()
+        self.assertEqual(expected_residues(cs), ["CYS", "HIS", "ASN", "GLN", "GLY"])
+        self.assertEqual(dipole_flags(cs), [False, False, False, False, True])
+
+    def test_split_positions_picks_the_dipole_by_motif_order(self):
+        cs = self._cs()
+        self.assertEqual(split_positions(cs, self.POSITIONS), [("A", 5)])
+
+    def test_split_positions_rejects_a_short_list(self):
+        with self.assertRaises(PDBError):
+            split_positions(self._cs(), self.POSITIONS[:4])
+
+    def test_dipole_backbone_is_measured_not_fitted_on(self):
+        cs = self._cs()
+        design, prediction = self._pair()
+        d = design_from_pdbs(
+            design_id="dip",
+            mechanism_id=cs.mechanism_id,
+            design_pdb=design,
+            prediction_pdb=prediction,
+            catalytic_positions=self.POSITIONS,
+            dipole_positions=split_positions(cs, self.POSITIONS),
+        )
+        # The Gly N/CA/C are measured...
+        for name in ("N", "CA", "C"):
+            self.assertIn(f"A5:{name}", d.catalytic_atoms)
+            self.assertNotIn(f"A5:{name}", d.catalytic_backbone)
+        # ...and the sidechain-bearing residues' backbones are what we fit on.
+        self.assertIn("A1:CA", d.catalytic_backbone)
+        self.assertEqual(len(d.catalytic_backbone), 12)  # 4 residues x N/CA/C
+
+    def test_displaced_oxyanion_hole_now_fails(self):
+        """The gap this closes: before, this design scored as perfect."""
+        cs = self._cs()
+        design, prediction = self._pair(dipole_shift=4.0)
+        kwargs = dict(
+            design_id="dip2",
+            mechanism_id=cs.mechanism_id,
+            design_pdb=design,
+            prediction_pdb=prediction,
+            catalytic_positions=self.POSITIONS,
+        )
+        margin = cs.product_margin_min + 1.0
+
+        unchecked = design_from_pdbs(**kwargs)
+        checked = design_from_pdbs(
+            **kwargs, dipole_positions=split_positions(cs, self.POSITIONS)
+        )
+        # Fitting on the Gly backbone absorbs most of the error into the
+        # superposition: a 4 A displacement reports as 0.80 A and passes.
+        # Measuring it reports 2.62 A and fails.
+        self.assertTrue(screen(unchecked, cs, product_margin=margin).passed)
+        self.assertFalse(screen(checked, cs, product_margin=margin).passed)
+
+    def test_dipole_position_must_be_a_catalytic_position(self):
+        cs = self._cs()
+        design, prediction = self._pair()
+        with self.assertRaises(PDBError) as caught:
+            design_from_pdbs(
+                design_id="dip3",
+                mechanism_id=cs.mechanism_id,
+                design_pdb=design,
+                prediction_pdb=prediction,
+                catalytic_positions=self.POSITIONS[:4],
+                dipole_positions=[("A", 5)],
+            )
+        self.assertIn("not among the catalytic positions", str(caught.exception))
+
+    def test_all_dipole_motif_has_nothing_left_to_fit_on(self):
+        cs = self._cs()
+        design, prediction = self._pair()
+        with self.assertRaises(PDBError) as caught:
+            design_from_pdbs(
+                design_id="dip4",
+                mechanism_id=cs.mechanism_id,
+                design_pdb=design,
+                prediction_pdb=prediction,
+                catalytic_positions=self.POSITIONS,
+                dipole_positions=self.POSITIONS,
+            )
+        self.assertIn("measured, not fitted on", str(caught.exception))
+
+    def test_bundle_names_the_dipole_group(self):
+        cs = self._cs()
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = write_bundle(cs, tmp, JobSpec(slurm=False))
+            with open(os.path.join(tmp, "README.md")) as fh:
+                readme = fh.read()
+        self.assertEqual(manifest["motif"]["dipole_groups"], ["GLY"])
+        self.assertIn("GLY", manifest["motif"]["expected_residues"])
+        self.assertIn("dipole group", readme)
+
+    def test_bundle_without_dipole_groups_says_so(self):
+        cs = examples.zinc_hydrolase(general_base=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = write_bundle(cs, tmp, JobSpec(slurm=False))
+            with open(os.path.join(tmp, "README.md")) as fh:
+                readme = fh.read()
+        self.assertEqual(manifest["motif"]["dipole_groups"], [])
+        self.assertIn("no dipole groups", readme)
 
 
 if __name__ == "__main__":

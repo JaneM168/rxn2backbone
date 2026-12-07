@@ -17,7 +17,7 @@ python3 -m rxn2backbone emit zinc_hydrolase          # stage-03 hand-off files
 python3 -m rxn2backbone bundle zinc_hydrolase        # submit-ready stage-04 job
 python3 -m rxn2backbone run --example cysteine_hydrolase \
     --reaction "CC(=O)OCC>>CC(=O)O.CCO" --backbones 96 --product-margin 3.0
-python3 -m unittest discover -s tests                # 65 tests
+python3 -m unittest discover -s tests                # 74 tests
 ```
 
 ## What actually runs
@@ -71,6 +71,22 @@ It parses by column position rather than whitespace, because an atom named
 checks the residue at each catalytic position is the one that was asked for:
 a mis-mapped position otherwise yields an excellent RMSD against the wrong
 sidechains, and nothing downstream would notice.
+
+### Dipole groups are measured, not fitted on
+
+Normally the sidechain is measured and N/CA/C is the frame. A dipole group
+inverts that: an oxyanion hole formed by the local helix dipole has no
+sidechain, so its backbone *is* the functional element. Fitting on it would
+absorb its own error into the superposition — displace the oxyanion hole of
+the worked cysteine triad by 4 Å and it reports 0.80 Å and passes. Measured
+against the frame set by the sidechain-bearing residues, the same design
+reports 2.62 Å and fails.
+
+So `design_from_pdbs(dipole_positions=...)` moves those N/CA/C into the
+measured set and out of the fit, and `split_positions()` picks them out of the
+position list by motif order. `catalytic_positions` therefore covers every
+group, dipole groups included — a position you do not supply is a constraint
+you asked the model to satisfy and then never checked.
 
 One thing the bundle cannot generate is `outputs/catalytic_positions.json`,
 mapping each design to where its catalytic residues landed. The model chooses
