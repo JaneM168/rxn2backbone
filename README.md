@@ -1,7 +1,20 @@
 # rxn2backbone
 
-Reaction in, protein backbone out. The pipeline described in [Reaction to
-Backbone](https://claude.ai/artifact/Avk1JoXh5DJH1tsKMqSw9h), as code.
+Reaction in, protein backbone out.
+
+The design behind this — what each stage emits, where the chain breaks, and
+why the stage-03 hand-off is shaped the way it is — is written up in
+[`reaction-to-backbone.html`](reaction-to-backbone.html). GitHub serves HTML
+as source, so clone the repo and open that file in a browser:
+
+```bash
+git clone https://github.com/JaneM168/rxn2backbone && \
+  open rxn2backbone/reaction-to-backbone.html   # xdg-open on Linux
+```
+
+A hosted copy is at
+[claude.ai/artifact/Avk1JoXh5DJH1tsKMqSw9h](https://claude.ai/artifact/Avk1JoXh5DJH1tsKMqSw9h),
+which needs access; the file in this repo is the same content and needs none.
 
 No dependencies. Python 3.11+.
 
