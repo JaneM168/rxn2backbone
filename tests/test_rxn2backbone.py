@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import sys
@@ -29,6 +30,17 @@ from rxn2backbone import (  # noqa: E402
     write_motif_pdb,
 )
 from rxn2backbone import linalg  # noqa: E402
+from rxn2backbone.orca import (  # noqa: E402
+    OrcaParseError,
+    parse_orca,
+    ts_record_from_orca,
+)
+from rxn2backbone.trb import (  # noqa: E402
+    TrbError,
+    positions_from_trb,
+    read_trb,
+    write_positions_file,
+)
 from rxn2backbone.bundle import BUNDLE_FILES, JobSpec, write_bundle  # noqa: E402
 from rxn2backbone.pdb import (  # noqa: E402
     PDBError,
@@ -1075,6 +1087,399 @@ class TestDipoleGroups(unittest.TestCase):
                 readme = fh.read()
         self.assertEqual(manifest["motif"]["dipole_groups"], [])
         self.assertIn("no dipole groups", readme)
+
+
+# --------------------------------------------------------------------------
+# Stage 01: reading what the quantum chemistry program produced
+# --------------------------------------------------------------------------
+
+# Layout copied from real ORCA 6.0 output (cclib's regression corpus), with a
+# small molecule and a genuine imaginary mode substituted in.
+ORCA6_TS = """
+---------------------------------
+CARTESIAN COORDINATES (ANGSTROEM)
+---------------------------------
+  C     -1.415253    0.230222    0.000000
+  O      1.415253   -0.230222    0.000000
+  O     -0.495133    1.314461    0.000000
+  H      0.495133   -1.314461    0.000000
+
+-------------
+DIPOLE MOMENT
+-------------
+
+Method             : SCF
+                                X                 Y                 Z
+Electronic contribution:     -0.100000000      -0.000000000      -0.000000000
+Nuclear contribution   :      0.000000000       0.000000000       0.000000000
+                        -----------------------------------------
+Total Dipole Moment    :      1.500000000       0.500000000       0.000000000
+                        -----------------------------------------
+Magnitude (a.u.)       :      1.581138830
+
+FINAL SINGLE POINT ENERGY      -382.000000000000
+
+-----------------------
+VIBRATIONAL FREQUENCIES
+-----------------------
+
+Scaling factor for frequencies =  1.000000000  (already applied!)
+Point group:  C1
+                             Irrep
+     0:       0.00 cm**-1    1-A
+     1:       0.00 cm**-1    2-A
+     2:       0.00 cm**-1    3-A
+     3:       0.00 cm**-1    4-A
+     4:       0.00 cm**-1    5-A
+     5:       0.00 cm**-1    6-A
+     6:    -512.34 cm**-1    7-A   ***imaginary mode***
+     7:     877.06 cm**-1    8-A
+     8:    1150.56 cm**-1    9-A
+    9:     1779.77 cm**-1   10-A
+    10:    2264.46 cm**-1   11-A
+    11:    3301.31 cm**-1   12-A
+
+-----------
+NORMAL MODES
+-----------
+"""
+
+# Same content in the ORCA 2 layout: no scaling factor, point group or Irrep.
+ORCA2_TS = (
+    ORCA6_TS.replace("Scaling factor for frequencies =  1.000000000  (already applied!)\n", "")
+    .replace("Point group:  C1\n", "")
+    .replace("                             Irrep\n", "")
+)
+
+ORCA6_REACTANT = ORCA6_TS.replace(
+    "FINAL SINGLE POINT ENERGY      -382.000000000000",
+    "FINAL SINGLE POINT ENERGY      -382.040000000000",
+).replace(
+    "Total Dipole Moment    :      1.500000000       0.500000000       0.000000000",
+    "Total Dipole Moment    :      0.500000000       0.100000000       0.000000000",
+).replace("     6:    -512.34 cm**-1    7-A   ***imaginary mode***",
+          "     6:     512.34 cm**-1    7-A")
+
+ORCA_IRC = """
+                    *** THE IRC HAS CONVERGED ***
+---------------------------------
+CARTESIAN COORDINATES (ANGSTROEM)
+---------------------------------
+  C      0.000000    0.000000    0.000000
+"""
+
+
+class TestOrcaParser(unittest.TestCase):
+    def _write(self, tmp, name, text):
+        path = os.path.join(tmp, name)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return path
+
+    def test_geometry_frequencies_energy_dipole(self):
+        r = parse_orca(ORCA6_TS)
+        self.assertEqual(len(r.geometry), 4)
+        self.assertEqual(r.geometry[0][0], "C")
+        self.assertAlmostEqual(r.geometry[0][1][0], -1.415253)
+        self.assertEqual(len(r.frequencies), 12)
+        self.assertEqual(r.imaginary_modes, 1)
+        self.assertAlmostEqual(r.energy, -382.0)
+        # Dipole is reported in a.u. and converted to Debye.
+        self.assertAlmostEqual(r.dipole[0], 1.5 * 2.541746473, places=6)
+
+    def test_older_orca_layout_parses_identically(self):
+        new, old = parse_orca(ORCA6_TS), parse_orca(ORCA2_TS)
+        self.assertEqual(new.frequencies, old.frequencies)
+        self.assertEqual(new.imaginary_modes, old.imaginary_modes)
+
+    def test_near_zero_modes_are_not_counted_as_imaginary(self):
+        # The six rigid-body modes print as 0.00, sometimes as tiny negatives.
+        r = parse_orca(ORCA6_TS.replace("     0:       0.00 cm**-1", "     0:      -0.31 cm**-1"))
+        self.assertEqual(r.imaginary_modes, 1)
+
+    def test_two_imaginary_modes_are_not_one(self):
+        r = parse_orca(ORCA6_TS.replace("     7:     877.06 cm**-1", "     7:    -220.10 cm**-1"))
+        self.assertEqual(r.imaginary_modes, 2)
+
+    def test_a_file_that_is_not_orca_output_is_refused(self):
+        with self.assertRaises(OrcaParseError):
+            parse_orca("Gaussian 16 output\n Normal termination\n")
+
+    def test_the_last_geometry_wins(self):
+        # An optimization prints one block per cycle; the final one is the
+        # stationary point.
+        two = ORCA6_TS + ORCA6_TS.replace("-1.415253    0.230222", "-9.999999    0.230222")
+        self.assertAlmostEqual(parse_orca(two).geometry[0][1][0], -9.999999)
+
+    def test_ts_record_needs_both_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ts = self._write(tmp, "ts.out", ORCA6_TS)
+            reactant = self._write(tmp, "r.out", ORCA6_REACTANT)
+            record = ts_record_from_orca(
+                mechanism_id="m", step_index=0, rate_determining=True,
+                ts_path=ts, reactant_path=reactant,
+            )
+        self.assertEqual(record.imaginary_modes, 1)
+        # Barrier is TS minus reactant, in kcal/mol: 0.04 Eh.
+        self.assertAlmostEqual(record.barrier, 0.04 * 627.5094740631, places=4)
+        # delta_mu is the change in dipole, which is what dipole groups target.
+        self.assertAlmostEqual(record.delta_mu[0], 1.0 * 2.541746473, places=6)
+
+    def test_without_an_irc_the_record_will_not_validate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ts = self._write(tmp, "ts.out", ORCA6_TS)
+            reactant = self._write(tmp, "r.out", ORCA6_REACTANT)
+            record = ts_record_from_orca(
+                mechanism_id="m", step_index=0, rate_determining=True,
+                ts_path=ts, reactant_path=reactant,
+            )
+            self.assertFalse(record.irc_verified)
+            with self.assertRaises(ValueError):
+                record.validate()
+
+            irc = self._write(tmp, "irc.out", ORCA_IRC)
+            verified = ts_record_from_orca(
+                mechanism_id="m", step_index=0, rate_determining=True,
+                ts_path=ts, reactant_path=reactant, irc_path=irc,
+            )
+        self.assertTrue(verified.irc_verified)
+        verified.validate()
+
+    def test_a_minimum_is_refused_as_a_transition_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ts = self._write(tmp, "min.out", ORCA6_REACTANT)
+            reactant = self._write(tmp, "r.out", ORCA6_REACTANT)
+            record = ts_record_from_orca(
+                mechanism_id="m", step_index=0, rate_determining=True,
+                ts_path=ts, reactant_path=reactant,
+            )
+        self.assertEqual(record.imaginary_modes, 0)
+        with self.assertRaises(ValueError):
+            record.validate()
+
+    def test_missing_frequency_block_is_named(self):
+        no_freq = ORCA6_TS.split("VIBRATIONAL FREQUENCIES")[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            ts = self._write(tmp, "ts.out", no_freq)
+            reactant = self._write(tmp, "r.out", ORCA6_REACTANT)
+            with self.assertRaises(OrcaParseError) as caught:
+                ts_record_from_orca(
+                    mechanism_id="m", step_index=0, rate_determining=True,
+                    ts_path=ts, reactant_path=reactant,
+                )
+        self.assertIn("frequency calculation", str(caught.exception))
+
+    def test_adapter_parses_without_orca_on_path(self):
+        from rxn2backbone.adapters import ExternalSaddlePoint
+
+        mechanism = enumerate_mechanisms(
+            Reaction("CC(=O)OCC>>CC(=O)O.CCO", reaction_class="ester_hydrolysis")
+        )[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            ts = self._write(tmp, "ts.out", ORCA6_TS)
+            reactant = self._write(tmp, "r.out", ORCA6_REACTANT)
+            adapter = ExternalSaddlePoint(reactant_output=reactant)
+            record = adapter.parse(mechanism, 0, ts)
+        self.assertEqual(record.mechanism_id, mechanism.id)
+        self.assertEqual(record.imaginary_modes, 1)
+
+    def test_reactant_is_required_for_a_difference(self):
+        from rxn2backbone.adapters import ExternalSaddlePoint
+
+        mechanism = enumerate_mechanisms(
+            Reaction("CC(=O)OCC>>CC(=O)O.CCO", reaction_class="ester_hydrolysis")
+        )[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            ts = self._write(tmp, "ts.out", ORCA6_TS)
+            with self.assertRaises(OrcaParseError):
+                ExternalSaddlePoint().parse(mechanism, 0, ts)
+
+
+# --------------------------------------------------------------------------
+# Stage 04: recovering the catalytic positions from RFdiffusion2's own record
+# --------------------------------------------------------------------------
+
+
+class TestTrb(unittest.TestCase):
+    """Keys and semantics taken from rf_diffusion/contigs.py::get_mappings()."""
+
+    def _trb(self, *, groups=5, chain="A", start=40, **extra):
+        trb = {
+            "con_ref_pdb_idx": [("A", i) for i in range(1, groups + 1)],
+            "con_hal_pdb_idx": [(chain, start + 7 * i) for i in range(groups)],
+        }
+        trb.update(extra)
+        return trb
+
+    def _write_trb(self, tmp, name, trb):
+        import pickle
+
+        path = os.path.join(tmp, name)
+        with open(path, "wb") as fh:
+            pickle.dump(trb, fh)
+        return path
+
+    def test_positions_come_back_in_motif_order(self):
+        cs = examples.cysteine_hydrolase()
+        positions = positions_from_trb(self._trb(groups=len(cs.groups)), cs)
+        self.assertEqual(len(positions), len(cs.groups))
+        self.assertEqual(positions[0], ("A", 40))
+        self.assertEqual(positions[-1], ("A", 40 + 7 * (len(cs.groups) - 1)))
+
+    def test_shuffled_reference_order_is_still_motif_order(self):
+        # The mapping is ordered by reference residue number, because
+        # write_motif_pdb() numbers group i as residue i+1.
+        cs = examples.cysteine_hydrolase()
+        n = len(cs.groups)
+        trb = {
+            "con_ref_pdb_idx": [("A", i) for i in reversed(range(1, n + 1))],
+            "con_hal_pdb_idx": [("A", 100 + i) for i in reversed(range(n))],
+        }
+        positions = positions_from_trb(trb, cs)
+        self.assertEqual(positions[0], ("A", 100))
+
+    def test_inferred_guidepost_locations_win_over_literal(self):
+        # run_inference.py: with contig_as_guidepost the literal locations are
+        # kept aside and con_hal_pdb_idx holds the inferred ones, which is
+        # where the residues actually are.
+        cs = examples.cysteine_hydrolase()
+        n = len(cs.groups)
+        trb = self._trb(groups=n)
+        trb["con_hal_pdb_idx_literal"] = [("A", 900 + i) for i in range(n)]
+        self.assertEqual(positions_from_trb(trb, cs)[0], ("A", 40))
+
+    def test_literal_is_used_when_nothing_else_is_there(self):
+        cs = examples.cysteine_hydrolase()
+        n = len(cs.groups)
+        trb = {
+            "con_ref_pdb_idx": [("A", i) for i in range(1, n + 1)],
+            "con_hal_pdb_idx_literal": [("A", 900 + i) for i in range(n)],
+            "con_ref_pdb_idx_literal": [("A", i) for i in range(1, n + 1)],
+        }
+        self.assertEqual(positions_from_trb(trb, cs)[0], ("A", 900))
+
+    def test_numpy_style_arrays_are_accepted(self):
+        class FakeArray:
+            def __init__(self, data):
+                self._data = data
+
+            def tolist(self):
+                return self._data
+
+        cs = examples.cysteine_hydrolase()
+        n = len(cs.groups)
+        trb = {
+            "con_ref_pdb_idx": FakeArray([["A", i] for i in range(1, n + 1)]),
+            "con_hal_pdb_idx": FakeArray([["A", 50 + i] for i in range(n)]),
+        }
+        self.assertEqual(positions_from_trb(trb, cs)[0], ("A", 50))
+
+    def test_a_mapping_for_a_different_motif_is_refused(self):
+        cs = examples.cysteine_hydrolase()
+        with self.assertRaises(TrbError) as caught:
+            positions_from_trb(self._trb(groups=2), cs)
+        self.assertIn("different motif", str(caught.exception))
+
+    def test_unequal_lists_are_refused(self):
+        cs = examples.cysteine_hydrolase()
+        trb = self._trb(groups=len(cs.groups))
+        trb["con_hal_pdb_idx"] = trb["con_hal_pdb_idx"][:-1]
+        with self.assertRaises(TrbError):
+            positions_from_trb(trb, cs)
+
+    def test_a_run_with_no_contig_map_says_so(self):
+        cs = examples.cysteine_hydrolase()
+        with self.assertRaises(TrbError) as caught:
+            positions_from_trb({"config": {}, "device": "CPU"}, cs)
+        self.assertIn("no motif to map", str(caught.exception))
+
+    def test_not_a_dict_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            import pickle
+
+            path = os.path.join(tmp, "bad.trb")
+            with open(path, "wb") as fh:
+                pickle.dump([1, 2, 3], fh)
+            with self.assertRaises(TrbError) as caught:
+                read_trb(path)
+        self.assertIn("expected a dict", str(caught.exception))
+
+    def test_a_directory_of_designs_writes_the_positions_file(self):
+        cs = examples.cysteine_hydrolase()
+        n = len(cs.groups)
+        with tempfile.TemporaryDirectory() as tmp:
+            for i in range(3):
+                self._write_trb(tmp, f"design_{i:04d}.trb",
+                                self._trb(groups=n, start=40 + 100 * i))
+            # One design whose mapping is for a different motif.
+            self._write_trb(tmp, "design_0009.trb", self._trb(groups=2))
+            out = os.path.join(tmp, "catalytic_positions.json")
+            count, problems = write_positions_file(tmp, cs, out)
+            with open(out) as fh:
+                written = json.load(fh)
+        self.assertEqual(count, 3)
+        self.assertEqual(list(problems), ["design_0009"])
+        self.assertEqual(len(written["design_0000"]), n)
+        # JSON round-trips to the [[chain, resseq], ...] shape screen.py wants.
+        self.assertEqual(written["design_0000"][0], ["A", 40])
+
+    def test_an_empty_directory_names_the_likely_cause(self):
+        cs = examples.cysteine_hydrolase()
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(TrbError) as caught:
+                write_positions_file(tmp, cs, os.path.join(tmp, "p.json"))
+        self.assertIn("write_trb", str(caught.exception))
+
+    def test_cli_positions_subcommand(self):
+        from rxn2backbone import cli
+
+        cs = examples.zinc_hydrolase(general_base=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            self._write_trb(tmp, "design_0001.trb", self._trb(groups=len(cs.groups)))
+            out = os.path.join(tmp, "positions.json")
+            code = cli.main(
+                ["positions", "--trb-dir", tmp, "--example", "zinc_hydrolase",
+                 "--out", out]
+            )
+            self.assertEqual(code, 0)
+            with open(out) as fh:
+                self.assertEqual(len(json.load(fh)["design_0001"]), len(cs.groups))
+
+
+class TestCovalentLinks(unittest.TestCase):
+    """A covalent mechanism needs the bond declared, not just the distance."""
+
+    def test_a_covalent_link_must_name_a_real_ligand_atom(self):
+        cs = examples.cysteine_hydrolase()
+        cs.groups[0].covalent_to = "NOPE"
+        with self.assertRaises(ValueError) as caught:
+            cs.validate()
+        self.assertIn("not in the ligand", str(caught.exception))
+
+    def test_a_covalent_link_to_a_real_atom_validates(self):
+        cs = examples.cysteine_hydrolase()
+        cs.groups[0].covalent_to = cs.ligand.atoms[0].name
+        cs.validate()
+        links = to_scaffolder_input(cs)["motif"]["covalent_links"]
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0]["ligand_atom"], cs.ligand.atoms[0].name)
+
+    def test_only_the_nucleophile_can_be_covalently_bonded(self):
+        from rxn2backbone.types import ConstraintAtom, Group
+
+        with self.assertRaises(ValueError) as caught:
+            Group(
+                residue="HIS",
+                atoms=[ConstraintAtom("NE2", (0.0, 0.0, 0.0), 1.0)],
+                role=Role.BASE,
+                pka_target=7.0,
+                covalent_to="C1",
+            )
+        self.assertIn("is the nucleophile", str(caught.exception))
+
+    def test_no_links_by_default(self):
+        cs = examples.cysteine_hydrolase()
+        self.assertEqual(to_scaffolder_input(cs)["motif"]["covalent_links"], [])
 
 
 if __name__ == "__main__":

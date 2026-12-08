@@ -20,7 +20,8 @@ from .examples import EXAMPLES
 from .mechanisms import MECHANISM_TABLE, Reaction, UnknownReactionClass
 from .pipeline import run as run_pipeline
 from .store import Store
-from .types import to_json
+from .trb import TrbError, write_positions_file
+from .types import constraint_set_from_dict, to_json
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -79,6 +80,27 @@ def _build_parser() -> argparse.ArgumentParser:
         help="shell line to run before the tools (repeatable), "
         "e.g. --env 'conda activate rfd2'",
     )
+
+    positions = sub.add_parser(
+        "positions",
+        help="write catalytic_positions.json from RFdiffusion2 .trb files",
+        description="Recover where each motif group landed from the .trb "
+        "RFdiffusion2 saves beside every design. A .trb is a Python pickle, "
+        "so this executes what it contains: read only your own runs.",
+    )
+    positions.add_argument("--trb-dir", required=True)
+    positions.add_argument(
+        "--constraints",
+        help="the constraint set the designs were run against "
+        "(inputs/constraints.json in a job bundle)",
+    )
+    positions.add_argument(
+        "--example",
+        choices=sorted(EXAMPLES),
+        help="use a built-in theozyme instead of --constraints",
+    )
+    positions.add_argument("--out", default="catalytic_positions.json")
+    positions.add_argument("--pattern", default="*.trb")
 
     sub.add_parser("mechanisms", help="list the known reaction classes")
 
@@ -143,6 +165,36 @@ def _cmd_emit(example: str, outdir: str) -> int:
           f"{cs.residue_islands} residue islands")
     for path in (pdb_path, json_path, config_path):
         print(f"  wrote {path}")
+    return 0
+
+
+def _cmd_positions(args: argparse.Namespace) -> int:
+    if args.constraints:
+        with open(args.constraints, encoding="utf-8") as fh:
+            cs = constraint_set_from_dict(json.load(fh))
+    elif args.example:
+        _, builder = EXAMPLES[args.example]
+        cs = builder()
+    else:
+        print("error: pass --constraints or --example", file=sys.stderr)
+        return 2
+
+    try:
+        count, problems = write_positions_file(
+            args.trb_dir, cs, args.out, pattern=args.pattern
+        )
+    except TrbError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    print(f"wrote {args.out}: {count} design(s), "
+          f"{len(cs.groups)} positions each, in motif order")
+    if problems:
+        print(f"\n{len(problems)} design(s) had no usable mapping:")
+        for design_id, problem in sorted(problems.items())[:5]:
+            print(f"  {design_id}: {problem}")
+        if len(problems) > 5:
+            print(f"  ... and {len(problems) - 5} more")
     return 0
 
 
@@ -276,6 +328,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_mechanisms()
     if args.command == "doctor":
         return _cmd_doctor(args.quiet)
+    if args.command == "positions":
+        return _cmd_positions(args)
     if args.command == "bundle":
         return _cmd_bundle(args)
     if args.command == "emit":

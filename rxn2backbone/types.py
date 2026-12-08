@@ -70,6 +70,9 @@ class Group:
     atoms: list[ConstraintAtom]
     role: Role
     pka_target: float | None = None
+    # Ligand atom this group is covalently bonded to, for a covalent
+    # mechanism: the model has to know these atoms are bonded, not just close.
+    covalent_to: str | None = None
 
     def __post_init__(self) -> None:
         self.residue = self.residue.upper()
@@ -82,6 +85,13 @@ class Group:
                 f"{self.residue} has role {self.role.value} but no pka_target. "
                 "A base without a target pKa gives stage 4 nothing to score, "
                 "which is how the design/scaffold loop stays open."
+            )
+        if self.covalent_to is not None and self.role is not Role.NUCLEOPHILE:
+            raise ValueError(
+                f"{self.residue} is covalently bonded to {self.covalent_to} but "
+                f"has role {self.role.value}. The residue that forms the covalent "
+                "intermediate is the nucleophile; a base or an oxyanion hole "
+                "stabilises it without being bonded to it."
             )
 
     @property
@@ -253,6 +263,15 @@ class AtomConstraintSet:
                         f"{METAL_COORD_MAX} A. The theozyme geometry is wrong, "
                         "not the scaffolding problem."
                     )
+        ligand_atoms = {a.name for a in self.ligand.atoms}
+        for group in self.groups:
+            if group.covalent_to is not None and group.covalent_to not in ligand_atoms:
+                raise ValueError(
+                    f"{group.residue} is covalently bonded to ligand atom "
+                    f"{group.covalent_to!r}, which is not in the ligand "
+                    f"({', '.join(sorted(ligand_atoms))}). A covalent link to an "
+                    "atom that is not there would be dropped silently."
+                )
         for name in ("rotamer", "frame", "sequence_index"):
             if getattr(self, name) is not None:
                 warnings.warn(
@@ -337,6 +356,7 @@ def constraint_set_from_dict(data: dict[str, Any]) -> AtomConstraintSet:
             ],
             role=Role(g["role"]),
             pka_target=g.get("pka_target"),
+            covalent_to=g.get("covalent_to"),
         )
         for g in data["groups"]
     ]

@@ -60,6 +60,9 @@ class ExternalSaddlePoint:
     program: str | None = None
     method: str = "wB97X-D/def2-TZVP"
     timeout: int = 86_400
+    # The reactant and IRC jobs, which the barrier and irc_verified need.
+    reactant_output: str | None = None
+    irc_output: str | None = None
 
     def __post_init__(self) -> None:
         self.program = self.program or find_program(QM_PROGRAMS)
@@ -80,10 +83,41 @@ class ExternalSaddlePoint:
             raise RuntimeError(
                 f"{self.program} failed with code {proc.returncode}:\n{proc.stderr[-2000:]}"
             )
-        raise NotImplementedError(
-            f"{self.program} ran, but parsing its output is not implemented. "
-            "Add a parser that extracts geometry, imaginary modes, the IRC "
-            "endpoints and the reactant-to-TS dipole change."
+        return self.parse(mechanism, step_index, self._output_for(input_path))
+
+    @staticmethod
+    def _output_for(input_path: str) -> str:
+        base, _ = os.path.splitext(input_path)
+        return base + ".out"
+
+    def parse(self, mechanism: Mechanism, step_index: int, ts_output: str) -> TSRecord:
+        """Turn ORCA output into a TSRecord. Needs no ORCA on PATH.
+
+        Separate from run() so an output file produced anywhere -- a cluster,
+        a collaborator, an archive -- can be read here.
+        """
+        from .orca import OrcaParseError, ts_record_from_orca
+
+        if self.reactant_output is None:
+            raise OrcaParseError(
+                "reactant_output is not set. The barrier is TS minus reactant "
+                "and delta_mu is the change in dipole moment on the way to the "
+                "transition state; both need the reactant's output file."
+            )
+        return ts_record_from_orca(
+            mechanism_id=mechanism.id,
+            step_index=step_index,
+            rate_determining=(step_index == mechanism.rate_determining_index),
+            ts_path=ts_output,
+            reactant_path=self.reactant_output,
+            irc_path=self.irc_output,
+            bond_orders={
+                f"{a}-{b}": 0.5
+                for pair in (mechanism.steps[step_index].breaking,
+                             mechanism.steps[step_index].forming)
+                for a, b in pair
+            },
+            method=self.method,
         )
 
 

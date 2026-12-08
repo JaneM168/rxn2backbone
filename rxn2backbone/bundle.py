@@ -145,7 +145,17 @@ mkdir -p outputs/backbones outputs/sequences outputs/predictions outputs/screen
   --out outputs/predictions
 
 # ---------------------------------------------------------------------------
-# 4. Screen. Needs no GPU. Catalytic heavy atoms within {rmsd} A of the design
+# 4. Recover where the catalytic residues landed, from the .trb RFdiffusion2
+#    writes beside each design. The model chooses those indices; this reads
+#    its own record of them rather than asking anyone to transcribe them.
+# ---------------------------------------------------------------------------
+python3 -m rxn2backbone positions \\
+  --trb-dir outputs/backbones \\
+  --constraints inputs/constraints.json \\
+  --out outputs/catalytic_positions.json
+
+# ---------------------------------------------------------------------------
+# 5. Screen. Needs no GPU. Catalytic heavy atoms within {rmsd} A of the design
 #    aligned on their own N/CA/C, and no atom within {clash} A of the ligand.
 # ---------------------------------------------------------------------------
 python3 screen.py \\
@@ -328,11 +338,11 @@ sbatch submit.sbatch     # or through SLURM
 Sampling depth is {backbones} backbones x {sequences} sequences x
 {predictions} predictions = {total} predicted structures.
 
-## The one thing you must supply
+## Where the catalytic residues ended up
 
-Step 4 needs `outputs/catalytic_positions.json`, mapping each design id to
-where the catalytic residues ended up -- one entry per motif group, in motif
-order, dipole groups included:
+`outputs/catalytic_positions.json` maps each design id to where the catalytic
+residues landed -- one entry per motif group, in motif order, dipole groups
+included:
 
 ```json
 {{"design_0001": {positions_example}}}
@@ -341,8 +351,12 @@ order, dipole groups included:
 The scaffolding model chooses those indices. This pipeline deliberately does
 not supply them -- letting the model infer rotamers and sequence indices
 scores higher than fixing them, higher even than using the native values from
-a real enzyme -- so they only exist once it has run. Write this file from the
-scaffolder's output metadata.
+a real enzyme -- so they only exist once it has run.
+
+Step 4 of `run.sh` writes this file for you, out of the `.trb` RFdiffusion2
+saves beside each design (`con_ref_pdb_idx` paired with `con_hal_pdb_idx`).
+Nothing needs transcribing. If the run had `inference.write_trb` off there is
+no record of the mapping and the file has to be written by hand.
 
 The expected residues, in motif order, are: {residues}.
 `screen.py` checks the residue at each position matches and skips the design

@@ -104,6 +104,7 @@ def make_group(
     pka_target: float | None = None,
     tolerance: float = 1.0,
     minimal: bool = True,
+    covalent_to: str | None = None,
 ) -> Group:
     """Build one catalytic group from a coordinate dict.
 
@@ -130,7 +131,13 @@ def make_group(
             )
 
     atoms = [ConstraintAtom(name, tuple(coords[name]), tolerance) for name in wanted]
-    return Group(residue=residue, atoms=atoms, role=role, pka_target=pka_target)
+    return Group(
+        residue=residue,
+        atoms=atoms,
+        role=role,
+        pka_target=pka_target,
+        covalent_to=covalent_to,
+    )
 
 
 def make_dipole_group(
@@ -310,6 +317,12 @@ def to_scaffolder_input(cs: AtomConstraintSet) -> dict:
             "indexed": False,
             "rotamers": "infer",
             "sequence_indices": "infer",
+            # The model has to know these atoms are bonded, not merely close.
+            "covalent_links": [
+                {"residue": g.residue, "atom": g.atoms[0].name, "ligand_atom": g.covalent_to}
+                for g in cs.groups
+                if g.covalent_to is not None
+            ],
         },
         "ligand": {
             "name": cs.ligand.name,

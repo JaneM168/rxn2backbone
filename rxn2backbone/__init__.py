@@ -52,8 +52,10 @@ from .pdb import (
     split_positions,
     verify_constellation,
 )
+from .orca import OrcaParseError, OrcaResult, parse_orca, read_orca, ts_record_from_orca
 from .pipeline import PipelineResult, run
 from .store import Store
+from .trb import TrbError, positions_from_trb, read_trb, write_positions_file
 from .types import (
     METAL_COORD_MAX,
     METAL_COORD_MIN,
@@ -92,6 +94,8 @@ __all__ = [
     "METAL_COORD_MIN",
     "Mechanism",
     "Metal",
+    "OrcaParseError",
+    "OrcaResult",
     "PDBAtom",
     "PDBError",
     "PipelineResult",
@@ -100,6 +104,7 @@ __all__ = [
     "Step",
     "Store",
     "TSRecord",
+    "TrbError",
     "ToolUnavailable",
     "build_constraint_set",
     "catalytic_rmsd",
@@ -111,16 +116,22 @@ __all__ = [
     "make_dipole_group",
     "make_group",
     "minimal_atom_names",
+    "parse_orca",
     "parse_pdb",
+    "positions_from_trb",
+    "read_orca",
     "read_pdb",
+    "read_trb",
     "run",
     "screen",
     "screen_all",
     "split_positions",
     "success_rate",
     "to_json",
+    "ts_record_from_orca",
     "to_scaffolder_input",
     "verify_constellation",
     "write_bundle",
+    "write_positions_file",
     "write_motif_pdb",
 ]

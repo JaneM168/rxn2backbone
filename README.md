@@ -15,9 +15,11 @@ python3 -m rxn2backbone doctor                       # what's installed
 python3 -m rxn2backbone mechanisms                   # known reaction classes
 python3 -m rxn2backbone emit zinc_hydrolase          # stage-03 hand-off files
 python3 -m rxn2backbone bundle zinc_hydrolase        # submit-ready stage-04 job
+python3 -m rxn2backbone positions --trb-dir outputs/backbones \
+    --constraints inputs/constraints.json            # where the residues landed
 python3 -m rxn2backbone run --example cysteine_hydrolase \
     --reaction "CC(=O)OCC>>CC(=O)O.CCO" --backbones 96 --product-margin 3.0
-python3 -m unittest discover -s tests                # 89 tests
+python3 -m unittest discover -s tests                # 117 tests
 ```
 
 ## What actually runs
@@ -25,11 +27,13 @@ python3 -m unittest discover -s tests                # 89 tests
 | Stage | Status | Needs |
 |---|---|---|
 | 00 mechanism enumeration | **implemented** | — (RDKit only to guess the class) |
-| 01 saddle point | adapter | ORCA / Psi4 / xtb |
+| 01 saddle point (run) | adapter | ORCA / Psi4 / xtb |
+| 01 output parser | **implemented** | — |
 | 02 theozyme | adapter + worked examples | QM for new cases |
 | 03 atom constraints | **implemented** | — |
 | 04 inputs (job bundle) | **implemented** | — |
 | 04 scaffolding | adapter | RFdiffusion2 weights + GPU |
+| 04 positions from .trb | **implemented** | — |
 | 04 output reader | **implemented** | — |
 | 04 filters | **implemented** | — |
 | 05 evolution | wet lab | — |
@@ -169,11 +173,51 @@ Nothing here decides between them; that is what the plate is for.
 The example theozyme coordinates are constructed to respect the distances the
 chemistry requires. They are not from any crystal structure.
 
+## Reading what the real tools produce
+
+Both halves of this were guesswork until they were checked against the actual
+formats, so both are now written against real sources rather than assumption.
+
+**Stage 01 — `orca.py`.** Validated against real ORCA 6.0 output (cclib's
+regression corpus: a frequency job and a geometry optimization). ORCA has
+moved the frequency block between major versions — bare, then with a scaling
+factor, then with a point group and an `Irrep` column — and all four layouts
+parse to the same numbers. An imaginary mode is detected from the sign of the
+frequency, not from the `***imaginary mode***` annotation, because the sign is
+in the number and the annotation text has changed.
+
+`ts_record_from_orca()` takes the transition state *and* the reactant, because
+the two quantities stage 02 needs are both differences: the barrier is TS minus
+reactant, and `delta_mu` is the change in dipole moment on the way up, which is
+what the theozyme's dipole groups are built to stabilise.
+
+The IRC is the one part not validated against a real file — ORCA's IRC output
+was not in the corpus — so `irc_verified` is set only by a marker found in a
+file passed explicitly as the IRC job, and the markers sit in `IRC_MARKERS`
+where they can be corrected in one place.
+
+**Stage 04 — `trb.py`.** The positions file is no longer written by hand.
+RFdiffusion2 saves a `.trb` beside every design, and
+`rf_diffusion/contigs.py::get_mappings()` puts `con_ref_pdb_idx` (input motif
+numbering) and `con_hal_pdb_idx` (output numbering) in it as parallel lists.
+Since `write_motif_pdb()` writes group *i* as chain A residue *i+1*, a
+reference residue number *is* a motif group index, which makes the mapping
+exact rather than inferred.
+
+One detail from `run_inference.py` that matters: with
+`inference.contig_as_guidepost` — the mode an atomized motif uses —
+`con_hal_pdb_idx` is overwritten with the *inferred* guidepost locations and
+the original kept as `con_hal_pdb_idx_literal`. The inferred one is where the
+residues actually ended up, so that is the one used.
+
+A `.trb` is a Python pickle, so reading one executes what it contains. That is
+RFdiffusion2's choice of format; read only your own runs.
+
 ## Wiring up the real tools
 
-`ExternalSaddlePoint` stops at `NotImplementedError`: what remains is a parser
-extracting geometry, imaginary modes, IRC endpoints and the reactant-to-TS
-dipole change.
+`ExternalSaddlePoint.parse()` reads ORCA output and needs no ORCA on PATH, so
+output produced anywhere — a cluster, a collaborator, an archive — can be read
+here. `run()` shells out and then parses.
 
 `ExternalBackbone.prepare()` writes the job bundle described above and needs
 no GPU, so `run()` always produces usable inputs before it refuses — the
