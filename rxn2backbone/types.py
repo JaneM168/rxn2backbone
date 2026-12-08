@@ -149,6 +149,13 @@ class TSRecord:
             raise ValueError("TS record has no geometry")
 
 
+# The coordination window, in one place. `validate()` enforces it on the
+# theozyme going out and the stage-04 filters enforce it on the prediction
+# coming back; two numbers in two files would drift.
+METAL_COORD_MIN = 1.7
+METAL_COORD_MAX = 2.6
+
+
 @dataclass
 class AtomConstraintSet:
     """Stage 03 output: the hand-off object. Disposable, regenerate per model."""
@@ -191,6 +198,27 @@ class AtomConstraintSet:
     def constraint_atom_count(self) -> int:
         return sum(len(g.atoms) for g in self.groups)
 
+    @property
+    def coordination_number(self) -> int:
+        """How many groups are expected to coordinate the metal."""
+        return sum(1 for g in self.groups if g.role is Role.METAL_LIGAND)
+
+    @property
+    def coordinating_atom_names(self) -> frozenset[str]:
+        """Atom names that may coordinate the metal, across all such groups.
+
+        Names, not positions: two HIS groups contribute the same names, so a
+        predicted atom cannot be attributed to one group or the other. The
+        check that survives this -- and the one that matters -- is over the
+        coordination sphere as a whole.
+        """
+        return frozenset(
+            a.name
+            for g in self.groups
+            if g.role is Role.METAL_LIGAND
+            for a in g.atoms
+        )
+
     def validate(self) -> None:
         if not self.groups:
             raise ValueError("constraint set has no catalytic groups")
@@ -218,11 +246,12 @@ class AtomConstraintSet:
                     sum((a.xyz[i] - self.metal_xyz[i]) ** 2 for i in range(3)) ** 0.5
                     for a in group.atoms
                 )
-                if not 1.7 <= closest <= 2.6:
+                if not METAL_COORD_MIN <= closest <= METAL_COORD_MAX:
                     raise ValueError(
                         f"{group.residue} coordinates {self.metal.value} at "
-                        f"{closest:.2f} A; expected 1.7-2.6 A. The theozyme "
-                        "geometry is wrong, not the scaffolding problem."
+                        f"{closest:.2f} A; expected {METAL_COORD_MIN}-"
+                        f"{METAL_COORD_MAX} A. The theozyme geometry is wrong, "
+                        "not the scaffolding problem."
                     )
         for name in ("rotamer", "frame", "sequence_index"):
             if getattr(self, name) is not None:
@@ -282,6 +311,8 @@ class Design:
     predicted_backbone: dict[str, Vec3] = field(default_factory=dict)
     ligand_atoms: dict[str, Vec3] = field(default_factory=dict)
     protein_atoms: dict[str, Vec3] = field(default_factory=dict)
+    # Where the metal ended up in the prediction, if the theozyme has one.
+    predicted_metal: Vec3 | None = None
 
 
 def _encode(obj: Any) -> Any:

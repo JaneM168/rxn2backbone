@@ -220,6 +220,8 @@ class DryRunBackbone:
                 )
 
         ligand = {a.name: a.xyz for a in cs.ligand.atoms}
+        if cs.metal is not None and cs.metal_xyz is not None:
+            ligand[cs.metal.value] = cs.metal_xyz
 
         for n in range(self.backbones):
             scale = self.spread * rng.random()
@@ -250,6 +252,17 @@ class DryRunBackbone:
                     predicted_backbone=predicted_bb,
                     ligand_atoms=ligand,
                     protein_atoms=predicted_bb,
+                    # Perturbed like everything else, so the coordination
+                    # check is actually exercised by a dry run.
+                    predicted_metal=(
+                        (
+                            cs.metal_xyz[0] + rng.gauss(0, scale * 0.3),
+                            cs.metal_xyz[1] + rng.gauss(0, scale * 0.3),
+                            cs.metal_xyz[2] + rng.gauss(0, scale * 0.3),
+                        )
+                        if cs.metal_xyz is not None
+                        else None
+                    ),
                 )
             )
         return designs

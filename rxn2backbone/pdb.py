@@ -120,6 +120,7 @@ def design_from_pdbs(
     catalytic_positions: Sequence[CatalyticPosition],
     dipole_positions: Sequence[CatalyticPosition] = (),
     ligand_resnames: Sequence[str] = (),
+    metal_resname: str | None = None,
     sequence: str = "",
 ) -> Design:
     """Build a `Design` from a designed structure and its prediction.
@@ -131,6 +132,13 @@ def design_from_pdbs(
     `dipole_positions` is the subset of those positions holding a dipole
     group, whose N/CA/C are measured rather than fitted on. They must also
     appear in `catalytic_positions`.
+
+    `metal_resname` names the metal's HETATM residue, e.g. "ZN". It is read
+    out of the prediction and kept as `predicted_metal`, and included in the
+    ligand atoms so the clash check sees it. Without it the metal is invisible
+    to every filter: it is neither a catalytic residue nor part of the ligand
+    the transition state came from, so a design can pass with the metal
+    nowhere near its coordination sphere.
 
     The two files must use the same numbering for the catalytic residues,
     which is the normal case when the prediction is folded from the designed
@@ -179,7 +187,25 @@ def design_from_pdbs(
             f"({sorted(set(cat_bb) & set(pred_bb))}).{detail}"
         )
 
+    metal_key = metal_resname.upper() if metal_resname else None
+    metal_xyz: Vec3 | None = None
+    if metal_key:
+        found = [
+            a for a in predicted_atoms
+            if a.record == "HETATM" and a.resname.upper() == metal_key
+        ]
+        if len(found) > 1:
+            raise PDBError(
+                f"{design_id}: {len(found)} {metal_key} atoms in the prediction "
+                f"at {[a.position for a in found]}; the theozyme has one metal, "
+                "so there is no way to tell which site was meant"
+            )
+        if found:
+            metal_xyz = found[0].xyz
+
     ligand_set = {r.upper() for r in ligand_resnames}
+    if ligand_set and metal_key:
+        ligand_set.add(metal_key)
     ligand = {
         a.key: a.xyz
         for a in predicted_atoms
@@ -201,6 +227,7 @@ def design_from_pdbs(
         predicted_backbone=pred_bb,
         ligand_atoms=ligand,
         protein_atoms=protein,
+        predicted_metal=metal_xyz,
     )
 
 

@@ -35,6 +35,7 @@ from .filters import (
     CATALYTIC_RMSD_CUTOFF,
     LIGAND_CLASH_CUTOFF,
     catalytic_rmsd,
+    coordination_distances,
     screen,
     screen_all,
     success_rate,
@@ -54,6 +55,8 @@ from .pdb import (
 from .pipeline import PipelineResult, run
 from .store import Store
 from .types import (
+    METAL_COORD_MAX,
+    METAL_COORD_MIN,
     AtomConstraintSet,
     ConstraintAtom,
     DeprecatedFieldWarning,
@@ -85,6 +88,8 @@ __all__ = [
     "LIGAND_CLASH_CUTOFF",
     "Ligand",
     "MECHANISM_TABLE",
+    "METAL_COORD_MAX",
+    "METAL_COORD_MIN",
     "Mechanism",
     "Metal",
     "PDBAtom",
@@ -98,6 +103,7 @@ __all__ = [
     "ToolUnavailable",
     "build_constraint_set",
     "catalytic_rmsd",
+    "coordination_distances",
     "design_from_pdbs",
     "dipole_flags",
     "enumerate_mechanisms",

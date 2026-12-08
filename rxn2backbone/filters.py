@@ -13,14 +13,25 @@ separate constants because they mean different things and may move apart.
 `product_margin` has no published threshold. It is here because nothing else
 in the pipeline represents turnover, and a site that binds the transition
 state beautifully also binds the product.
+
+Metal coordination is likewise not part of the published criterion. It is here
+because `AtomConstraintSet.validate()` enforces the 1.7-2.6 A window on the
+theozyme going out, and without the same check coming back a design can pass
+with the metal nowhere near its coordination sphere.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .linalg import min_pair_distance, superposed_rmsd
-from .types import AtomConstraintSet, Design, Vec3
+from .linalg import distance, min_pair_distance, superposed_rmsd
+from .types import (
+    METAL_COORD_MAX,
+    METAL_COORD_MIN,
+    AtomConstraintSet,
+    Design,
+    Vec3,
+)
 
 CATALYTIC_RMSD_CUTOFF = 1.5
 LIGAND_CLASH_CUTOFF = 1.5
@@ -38,6 +49,9 @@ class FilterResult:
     min_ligand_distance: float | None
     product_margin: float | None
     reasons: list[str]
+    # Distances from the predicted metal to each candidate coordinating atom,
+    # nearest first. None when the theozyme has no metal.
+    metal_coordination: list[float] | None = None
 
     def __bool__(self) -> bool:
         return self.passed
@@ -81,6 +95,30 @@ def min_ligand_distance(design: Design) -> float | None:
     return min_pair_distance(design.protein_atoms.values(), design.ligand_atoms.values())
 
 
+def coordination_distances(
+    design: Design, constraint_set: AtomConstraintSet
+) -> list[float] | None:
+    """Distances from the predicted metal to each candidate coordinating atom.
+
+    Candidates are predicted atoms whose *name* appears in a metal_ligand
+    group -- two HIS groups contribute the same names, so an atom cannot be
+    attributed to one group or the other. The coordination sphere as a whole
+    is what gets checked, which is also what has to be right.
+
+    Returns None when the theozyme has no metal or the prediction has none.
+    """
+    if constraint_set.metal is None or design.predicted_metal is None:
+        return None
+    names = constraint_set.coordinating_atom_names
+    if not names:
+        return None
+    return sorted(
+        distance(xyz, design.predicted_metal)
+        for label, xyz in design.predicted_atoms.items()
+        if label.rsplit(":", 1)[-1] in names
+    )
+
+
 def screen(
     design: Design,
     constraint_set: AtomConstraintSet | None = None,
@@ -101,6 +139,36 @@ def screen(
     clash = min_ligand_distance(design)
     if clash is not None and clash < clash_cutoff:
         reasons.append(f"ligand clash: closest contact {clash:.2f} A < {clash_cutoff} A")
+
+    coordination = (
+        coordination_distances(design, constraint_set) if constraint_set else None
+    )
+    if constraint_set is not None and constraint_set.metal is not None:
+        expected = constraint_set.coordination_number
+        if design.predicted_metal is None:
+            reasons.append(
+                f"no {constraint_set.metal.value} in the prediction; the "
+                f"theozyme places one and {expected} group(s) coordinate it, "
+                "so there is nothing to verify"
+            )
+        elif coordination is not None:
+            in_window = [
+                d for d in coordination if METAL_COORD_MIN <= d <= METAL_COORD_MAX
+            ]
+            too_close = [d for d in coordination if d < METAL_COORD_MIN]
+            shown = ", ".join(f"{d:.2f}" for d in coordination[:4])
+            if too_close:
+                reasons.append(
+                    f"{constraint_set.metal.value} coordination: "
+                    f"{min(coordination):.2f} A < {METAL_COORD_MIN} A; that is a "
+                    f"clash, not a bond (nearest: {shown} A)"
+                )
+            if len(in_window) < expected:
+                reasons.append(
+                    f"{constraint_set.metal.value} coordination: "
+                    f"{len(in_window)} of {expected} ligating atoms within "
+                    f"{METAL_COORD_MIN}-{METAL_COORD_MAX} A (nearest: {shown} A)"
+                )
 
     margin_required = constraint_set.product_margin_min if constraint_set else None
     if margin_required is not None:
@@ -123,6 +191,7 @@ def screen(
         min_ligand_distance=clash,
         product_margin=product_margin,
         reasons=reasons,
+        metal_coordination=coordination,
     )
 
 
@@ -145,6 +214,7 @@ def screen_all(
                     min_ligand_distance=None,
                     product_margin=None,
                     reasons=[str(exc)],
+                    metal_coordination=None,
                 )
             )
     results.sort(key=lambda r: (not r.passed, r.catalytic_rmsd is None, r.catalytic_rmsd or 0.0))

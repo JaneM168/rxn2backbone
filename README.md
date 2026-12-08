@@ -17,7 +17,7 @@ python3 -m rxn2backbone emit zinc_hydrolase          # stage-03 hand-off files
 python3 -m rxn2backbone bundle zinc_hydrolase        # submit-ready stage-04 job
 python3 -m rxn2backbone run --example cysteine_hydrolase \
     --reaction "CC(=O)OCC>>CC(=O)O.CCO" --backbones 96 --product-margin 3.0
-python3 -m unittest discover -s tests                # 74 tests
+python3 -m unittest discover -s tests                # 89 tests
 ```
 
 ## What actually runs
@@ -125,6 +125,25 @@ Each check corresponds to a mistake otherwise discovered months later:
   the only place in the whole pipeline where turnover is represented.
 - A metal with no `metal_xyz`, or coordinating atoms outside 1.7–2.6 Å, is a
   broken theozyme and is refused rather than passed downstream.
+
+### The metal is checked coming back, too
+
+`AtomConstraintSet.validate()` enforces a 1.7–2.6 Å coordination window on the
+theozyme going out. Nothing enforced it on the way back, and the metal is
+neither a catalytic residue nor part of the transition-state ligand, so it was
+invisible to every filter: a zinc 3 Å out of its site passed with a 0.51 Å
+constellation RMSD.
+
+`design_from_pdbs(metal_resname="ZN")` now reads the metal out of the
+prediction, puts it in the clash check, and `screen()` checks the coordination
+sphere against the same window — `METAL_COORD_MIN`/`METAL_COORD_MAX` in
+`types.py`, one pair of numbers for both directions. Too close is reported as
+a clash rather than a bond, a missing metal fails rather than passing by
+default, and two metals are refused as ambiguous instead of guessed.
+
+Candidates are matched by atom *name*, not position: two HIS groups contribute
+the same names, so no atom can be attributed to one group over the other. The
+sphere as a whole is what gets checked.
 
 ## Filters
 

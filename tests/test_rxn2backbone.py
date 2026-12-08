@@ -768,6 +768,147 @@ class TestBundle(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(outdir, "run.sh")))
 
 
+class TestMetalSite(unittest.TestCase):
+    """A metal is neither a catalytic residue nor part of the ligand."""
+
+    # Motif order: HIS, HIS, ASP, GLU (GLU is the general base, not a ligand).
+    POSITIONS = [("A", 1), ("A", 2), ("A", 3), ("A", 4)]
+
+    def _cs(self):
+        return examples.zinc_hydrolase(general_base=True)
+
+    def _pair(self, *, zn_shift=0.0, drop_metal=False, extra_metal=False):
+        cs = self._cs()
+        residues = ("HIS", "HIS", "ASP", "GLU")
+        rows, serial = [], 0
+        # Put each coordinating atom on its coordination sphere, around the
+        # metal at the origin, so the geometry starts out valid.
+        sphere = [(1.95, 0.0, 0.0), (-0.98, 1.69, 0.0),
+                  (-0.98, -1.69, 0.0), (0.0, 0.0, 4.0)]
+        names = {"HIS": ("NE2", "N"), "ASP": ("OD1", "O"), "GLU": ("OE1", "O")}
+        for i, (resname, xyz) in enumerate(zip(residues, sphere), start=1):
+            name, element = names[resname]
+            serial += 1
+            rows.append(("ATOM", serial, name, resname, "A", i, xyz, element))
+            for off, (nm, el) in enumerate((("N", "N"), ("CA", "C"), ("C", "C"))):
+                serial += 1
+                rows.append(("ATOM", serial, nm, resname, "A", i,
+                             (xyz[0] * 3 + 1.3 * off, xyz[1] * 3, xyz[2] * 3 - 1.1), el))
+        design = _pdb(rows)
+
+        pred_rows = list(rows)
+        if not drop_metal:
+            serial += 1
+            pred_rows.append(("HETATM", serial, "ZN", "ZN", "B", 2,
+                              (zn_shift, 0.0, 0.0), "ZN"))
+        if extra_metal:
+            serial += 1
+            pred_rows.append(("HETATM", serial, "ZN", "ZN", "B", 3,
+                              (20.0, 0.0, 0.0), "ZN"))
+        # The transition state, parked clear of the protein.
+        serial += 1
+        pred_rows.append(("HETATM", serial, "O1", "TSZ", "B", 1,
+                          (40.0, 0.0, 0.0), "O"))
+        return cs, design, _pdb(pred_rows)
+
+    def _design(self, **kwargs):
+        cs, design, prediction = self._pair(**kwargs)
+        return cs, design_from_pdbs(
+            design_id="zn",
+            mechanism_id=cs.mechanism_id,
+            design_pdb=design,
+            prediction_pdb=prediction,
+            catalytic_positions=self.POSITIONS,
+            ligand_resnames=["TSZ"],
+            metal_resname="ZN",
+        )
+
+    def test_one_window_for_both_directions(self):
+        from rxn2backbone import METAL_COORD_MAX, METAL_COORD_MIN
+
+        self.assertEqual((METAL_COORD_MIN, METAL_COORD_MAX), (1.7, 2.6))
+
+    def test_coordination_number_counts_metal_ligand_groups(self):
+        cs = self._cs()
+        self.assertEqual(cs.coordination_number, 3)   # HIS, HIS, ASP
+        self.assertIn("NE2", cs.coordinating_atom_names)
+        self.assertNotIn("OE1", cs.coordinating_atom_names)  # GLU is the base
+
+    def test_a_well_coordinated_metal_passes(self):
+        cs, d = self._design(zn_shift=0.0)
+        self.assertIsNotNone(d.predicted_metal)
+        result = screen(d, cs, product_margin=cs.product_margin_min + 1.0)
+        self.assertTrue(result.passed, result.reasons)
+        self.assertEqual(len(result.metal_coordination), 3)
+
+    def test_a_displaced_metal_now_fails(self):
+        """The gap this closes: the constellation is fine, the site is not."""
+        cs, d = self._design(zn_shift=3.0)
+        result = screen(d, cs, product_margin=cs.product_margin_min + 1.0)
+        self.assertLess(result.catalytic_rmsd, 0.01)   # constellation perfect
+        self.assertFalse(result.passed)
+        self.assertTrue(any("coordination" in r for r in result.reasons))
+
+    def test_a_metal_too_close_is_a_clash_not_a_bond(self):
+        cs, d = self._design(zn_shift=0.8)
+        result = screen(d, cs, product_margin=cs.product_margin_min + 1.0)
+        self.assertFalse(result.passed)
+        self.assertTrue(any("not a bond" in r for r in result.reasons))
+
+    def test_a_missing_metal_is_not_a_pass_by_default(self):
+        cs, d = self._design(drop_metal=True)
+        self.assertIsNone(d.predicted_metal)
+        result = screen(d, cs, product_margin=cs.product_margin_min + 1.0)
+        self.assertFalse(result.passed)
+        self.assertTrue(any("no ZN in the prediction" in r for r in result.reasons))
+
+    def test_two_metals_are_ambiguous_not_guessed(self):
+        with self.assertRaises(PDBError) as caught:
+            self._design(extra_metal=True)
+        self.assertIn("no way to tell which site", str(caught.exception))
+
+    def test_the_metal_enters_the_clash_check(self):
+        cs, d = self._design()
+        self.assertIn("ZN2:ZN", d.ligand_atoms)
+
+    def test_no_metal_theozyme_is_unaffected(self):
+        cs = examples.cysteine_hydrolase()
+        self.assertIsNone(cs.metal)
+        self.assertEqual(cs.coordination_number, 0)
+        designs = DryRunBackbone(seed=1, backbones=4).run(cs)
+        for r in screen_all(designs, cs, product_margin=9.0):
+            self.assertIsNone(r.metal_coordination)
+
+    def test_dry_run_exercises_the_check(self):
+        cs = self._cs()
+        designs = DryRunBackbone(seed=3, backbones=8).run(cs)
+        results = screen_all(designs, cs, product_margin=9.0)
+        self.assertTrue(all(d.predicted_metal is not None for d in designs))
+        self.assertTrue(any(r.metal_coordination for r in results))
+
+    def test_bundle_documents_the_metal(self):
+        cs = self._cs()
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = write_bundle(cs, tmp, JobSpec(slurm=False))
+            with open(os.path.join(tmp, "README.md")) as fh:
+                readme = fh.read()
+            with open(os.path.join(tmp, "screen.py")) as fh:
+                screen_src = fh.read()
+        self.assertEqual(manifest["success"]["metal_coordination"], [1.7, 2.6])
+        self.assertEqual(manifest["success"]["coordination_number"], 3)
+        self.assertIn("## The metal", readme)
+        self.assertIn("metal_resname", screen_src)
+
+    def test_bundle_without_a_metal_omits_the_section(self):
+        cs = examples.cysteine_hydrolase()
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = write_bundle(cs, tmp, JobSpec(slurm=False))
+            with open(os.path.join(tmp, "README.md")) as fh:
+                readme = fh.read()
+        self.assertEqual(manifest["success"]["metal_coordination"], [])
+        self.assertNotIn("## The metal", readme)
+
+
 class TestYamlEmitter(unittest.TestCase):
     def test_empty_collections_are_not_quoted_strings(self):
         from rxn2backbone.bundle import _yaml

@@ -23,7 +23,13 @@ from datetime import datetime, timezone
 from .constraints import to_scaffolder_input, write_motif_pdb
 from .filters import CATALYTIC_RMSD_CUTOFF, LIGAND_CLASH_CUTOFF
 from .pdb import dipole_flags, expected_residues
-from .types import AtomConstraintSet, Role, to_json
+from .types import (
+    METAL_COORD_MAX,
+    METAL_COORD_MIN,
+    AtomConstraintSet,
+    Role,
+    to_json,
+)
 
 
 @dataclass
@@ -253,6 +259,9 @@ def main() -> int:
                     # they are measured rather than fitted on.
                     dipole_positions=split_positions(cs, cat_positions),
                     ligand_resnames=[cs.ligand.name[:3].upper()],
+                    # The metal is neither a catalytic residue nor part of the
+                    # ligand, so without this it is invisible to every filter.
+                    metal_resname=cs.metal.value if cs.metal else None,
                 )
             )
         except PDBError as exc:
@@ -262,12 +271,16 @@ def main() -> int:
 
     with open(os.path.join(args.out, "ranked.csv"), "w", newline="") as fh:
         writer = csv.writer(fh)
-        writer.writerow(["design_id", "passed", "catalytic_rmsd", "min_ligand_distance", "reasons"])
+        writer.writerow([
+            "design_id", "passed", "catalytic_rmsd", "min_ligand_distance",
+            "metal_coordination", "reasons",
+        ])
         for r in results:
             writer.writerow([
                 r.design_id, r.passed,
                 f"{r.catalytic_rmsd:.3f}" if r.catalytic_rmsd is not None else "",
                 f"{r.min_ligand_distance:.3f}" if r.min_ligand_distance is not None else "",
+                " ".join(f"{d:.2f}" for d in (r.metal_coordination or [])[:4]),
                 "; ".join(r.reasons),
             ])
     with open(os.path.join(args.out, "skipped.json"), "w") as fh:
@@ -348,7 +361,7 @@ of the ligand.
 Output: `outputs/screen/ranked.csv`, passing designs first, plus
 `outputs/screen/skipped.json` saying why anything was dropped.
 
-{margin_note}
+{metal_note}{margin_note}
 """
 
 DIPOLE_NOTE = """{subject} a dipole group: backbone atoms held as a functional
@@ -361,6 +374,23 @@ their placement unfalsifiable. They still need a position in the file above."""
 NO_DIPOLE_NOTE = """This theozyme has no dipole groups: every catalytic
 position carries a sidechain, so the sidechains are measured and their N, CA
 and C are what the fit is done on."""
+
+METAL_NOTE = """## The metal
+
+The theozyme places one {metal}, coordinated by {coordination} group(s).
+`screen.py` reads it out of the prediction's `HETATM {metal}` record and
+checks the coordination sphere against the same {lo}-{hi} A window that
+`AtomConstraintSet.validate()` enforces on the way out -- one window, one
+place. A design whose metal sits outside it is failed, and the metal also
+enters the clash check, which the {clash} A cutoff leaves room for since it
+sits below the coordination floor.
+
+If the folding step does not emit the metal at all, every design is failed
+with that as the reason rather than passed by default.
+
+"""
+
+NO_METAL_NOTE = ""
 
 MARGIN_NOTE = """## Turnover
 
@@ -421,6 +451,10 @@ def write_bundle(
             "catalytic_rmsd_max": CATALYTIC_RMSD_CUTOFF,
             "ligand_clash_min": LIGAND_CLASH_CUTOFF,
             "product_margin_min": cs.product_margin_min,
+            "metal_coordination": (
+                [METAL_COORD_MIN, METAL_COORD_MAX] if cs.metal else []
+            ),
+            "coordination_number": cs.coordination_number,
         },
     }
     _write(os.path.join(outdir, "config", "job.yaml"), _yaml(config) + "\n")
@@ -489,6 +523,17 @@ def write_bundle(
             ),
             rmsd=CATALYTIC_RMSD_CUTOFF,
             clash=LIGAND_CLASH_CUTOFF,
+            metal_note=(
+                METAL_NOTE.format(
+                    metal=cs.metal.value,
+                    coordination=cs.coordination_number,
+                    lo=METAL_COORD_MIN,
+                    hi=METAL_COORD_MAX,
+                    clash=LIGAND_CLASH_CUTOFF,
+                )
+                if cs.metal
+                else NO_METAL_NOTE
+            ),
             margin_note=MARGIN_NOTE.format(margin=cs.product_margin_min),
         ),
     )
