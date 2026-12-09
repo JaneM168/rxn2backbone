@@ -19,7 +19,7 @@ python3 -m rxn2backbone positions --trb-dir outputs/backbones \
     --constraints inputs/constraints.json            # where the residues landed
 python3 -m rxn2backbone run --example cysteine_hydrolase \
     --reaction "CC(=O)OCC>>CC(=O)O.CCO" --backbones 96 --product-margin 3.0
-python3 -m unittest discover -s tests                # 117 tests
+python3 -m unittest discover -s tests                # 125 tests
 ```
 
 ## What actually runs
@@ -148,6 +148,28 @@ default, and two metals are refused as ambiguous instead of guessed.
 Candidates are matched by atom *name*, not position: two HIS groups contribute
 the same names, so no atom can be attributed to one group over the other. The
 sphere as a whole is what gets checked.
+
+### A covalent bond is not a clash
+
+A mechanism that goes through a covalent intermediate — an acyl-enzyme, a
+Schiff base — is bonded to the ligand at its transition state. That bond is
+shorter than the 1.5 Å clash cutoff, so without an exemption every covalent
+design fails for doing exactly what it was designed to do: a formed
+acyl-enzyme C–O at 1.36 Å reads as the worst clash in the structure.
+
+`Group.covalent_to` names the ligand atom, `AtomConstraintSet.covalent_pairs`
+exposes the bonded `(protein atom, ligand atom)` names, and the clash check
+skips that one pair. Only that pair — a design that buries the rest of the
+ligand still fails, and a test asserts it.
+
+The bond's own length is checked separately, against
+`COVALENT_BOND_MIN`/`COVALENT_BOND_MAX` (1.2–2.6 Å). That window is wider
+than a completed bond on purpose: stage 01 hands over a saddle point, and at
+the saddle point the bond is half made. The worked cysteine triad has its Cys
+SG 2.03 Å from the carbonyl carbon, so a window sized for a finished 1.8 Å C–S
+bond would reject the very geometry the pipeline exists to design against.
+Matching is by atom name, never by residue index — the index is the model's to
+choose.
 
 ## Filters
 

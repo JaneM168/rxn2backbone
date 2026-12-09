@@ -10,6 +10,11 @@ The in-silico success criterion follows the published definition exactly:
 `CATALYTIC_RMSD_CUTOFF` and `LIGAND_CLASH_CUTOFF` are both 1.5 A and are
 separate constants because they mean different things and may move apart.
 
+A covalent link between a catalytic residue and the ligand is exempt from the
+clash check. The bond is real and shorter than the cutoff, so scoring it as a
+clash would reject every covalent design; `AtomConstraintSet.validate()`
+checks that bond's length separately.
+
 `product_margin` has no published threshold. It is here because nothing else
 in the pipeline represents turnover, and a site that binds the transition
 state beautifully also binds the product.
@@ -88,11 +93,42 @@ def catalytic_rmsd(design: Design) -> float:
     return superposed_rmsd(mobile, reference, align_on=(fit_mobile, fit_reference))
 
 
-def min_ligand_distance(design: Design) -> float | None:
-    """Closest approach between any protein atom and any ligand atom."""
+def _atom_name(label: str) -> str:
+    """The atom name out of a dict key like "A42:SG", "TSA1:O2" or "O2"."""
+    return label.rsplit(":", 1)[-1]
+
+
+def min_ligand_distance(
+    design: Design, constraint_set: AtomConstraintSet | None = None
+) -> float | None:
+    """Closest approach between any protein atom and any ligand atom.
+
+    Covalently bonded pairs are skipped. A covalent catalyst is bonded to the
+    ligand at the transition state -- that is what makes it covalent -- and
+    the bond is shorter than the clash cutoff, so counting it would fail every
+    design for doing exactly what it was designed to do. Only the bonded pair
+    itself is exempt; everything else around it is still measured, so a design
+    that buries the ligand still fails.
+    """
     if not design.ligand_atoms or not design.protein_atoms:
         return None
-    return min_pair_distance(design.protein_atoms.values(), design.ligand_atoms.values())
+
+    bonded = constraint_set.covalent_pairs if constraint_set else frozenset()
+    if not bonded:
+        return min_pair_distance(
+            design.protein_atoms.values(), design.ligand_atoms.values()
+        )
+
+    closest: float | None = None
+    for protein_label, protein_xyz in design.protein_atoms.items():
+        protein_name = _atom_name(protein_label)
+        for ligand_label, ligand_xyz in design.ligand_atoms.items():
+            if (protein_name, _atom_name(ligand_label)) in bonded:
+                continue
+            d = distance(protein_xyz, ligand_xyz)
+            if closest is None or d < closest:
+                closest = d
+    return closest
 
 
 def coordination_distances(
@@ -136,7 +172,7 @@ def screen(
             f"catalytic heavy-atom RMSD {rmsd_value:.2f} A > {rmsd_cutoff} A"
         )
 
-    clash = min_ligand_distance(design)
+    clash = min_ligand_distance(design, constraint_set)
     if clash is not None and clash < clash_cutoff:
         reasons.append(f"ligand clash: closest contact {clash:.2f} A < {clash_cutoff} A")
 

@@ -13,6 +13,7 @@ import warnings
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from rxn2backbone import (  # noqa: E402
+    LIGAND_CLASH_CUTOFF,
     DeprecatedFieldWarning,
     DryRunBackbone,
     DryRunSaddlePoint,
@@ -1454,7 +1455,7 @@ class TestCovalentLinks(unittest.TestCase):
         cs.groups[0].covalent_to = "NOPE"
         with self.assertRaises(ValueError) as caught:
             cs.validate()
-        self.assertIn("not in the ligand", str(caught.exception))
+        self.assertIn("the ligand does not have", str(caught.exception))
 
     def test_a_covalent_link_to_a_real_atom_validates(self):
         cs = examples.cysteine_hydrolase()
@@ -1480,6 +1481,126 @@ class TestCovalentLinks(unittest.TestCase):
     def test_no_links_by_default(self):
         cs = examples.cysteine_hydrolase()
         self.assertEqual(to_scaffolder_input(cs)["motif"]["covalent_links"], [])
+
+    def test_covalent_pairs_is_by_name_not_index(self):
+        cs = self._bonded(1.36)
+        self.assertEqual(set(cs.covalent_pairs), {("SG", "C1")})
+
+    def test_the_worked_transition_state_is_accepted(self):
+        """Guards the ceiling: at a saddle point the bond is half made.
+
+        The cysteine triad's Cys SG sits 2.03 A from the carbonyl carbon. A
+        window sized for a completed C-S bond would reject it, which would
+        mean rejecting the geometry the pipeline exists to design against.
+        """
+        from rxn2backbone.linalg import distance
+
+        cs = examples.cysteine_hydrolase()
+        tip = cs.groups[0].atoms[0]
+        partner = min(cs.ligand.atoms, key=lambda a: distance(a.xyz, tip.xyz))
+        self.assertAlmostEqual(distance(partner.xyz, tip.xyz), 2.03, places=2)
+        cs.groups[0].covalent_to = partner.name
+        cs.validate()
+
+    def test_a_bond_that_is_too_long_is_refused(self):
+        cs = self._bonded(3.4)
+        with self.assertRaises(ValueError) as caught:
+            cs.validate()
+        self.assertIn("not a bond", str(caught.exception))
+
+    def test_a_bond_that_is_too_short_is_refused(self):
+        cs = self._bonded(0.7)
+        with self.assertRaises(ValueError) as caught:
+            cs.validate()
+        self.assertIn("atom clash", str(caught.exception))
+
+    # -- the clash check ---------------------------------------------------
+
+    BOND = 1.36          # a formed acyl-enzyme C-O, well under the 1.5 A cutoff
+    POSITIONS = [("A", n) for n in range(1, 6)]
+
+    def _bonded(self, length):
+        """A cysteine triad whose Cys SG is `length` from ligand atom C1."""
+        import dataclasses
+
+        base = examples.cysteine_hydrolase()
+        g0 = base.groups[0]
+        tip = dataclasses.replace(g0.atoms[0], xyz=(0.0, 0.0, 0.0))
+        groups = [
+            dataclasses.replace(
+                g0,
+                atoms=[tip] + list(g0.atoms[1:]),
+                covalent_to=base.ligand.atoms[0].name,
+            )
+        ] + base.groups[1:]
+        atoms = [dataclasses.replace(base.ligand.atoms[0], xyz=(length, 0.0, 0.0))]
+        atoms += base.ligand.atoms[1:]
+        return dataclasses.replace(
+            base, groups=groups, ligand=dataclasses.replace(base.ligand, atoms=atoms)
+        )
+
+    def _design(self):
+        """A prediction whose Cys SG is bonded to the ligand carbonyl."""
+        sidechains = [
+            ("CYS", (0.0, 0.0, 0.0), ("SG", "S")),
+            ("HIS", (6.0, 0.0, 0.0), ("NE2", "N")),
+            ("ASN", (12.0, 0.0, 0.0), ("OD1", "O")),
+            ("GLN", (18.0, 0.0, 0.0), ("NE2", "N")),
+            ("GLY", (24.0, 0.0, 0.0), ("O", "O")),
+        ]
+        rows, serial = [], 0
+        for n, (res, (sx, sy, sz), (name, element)) in enumerate(sidechains, start=1):
+            serial += 1
+            rows.append(("ATOM", serial, name, res, "A", n, (sx, sy, sz), element))
+            for off, (nm, el) in enumerate((("N", "N"), ("CA", "C"), ("C", "C"))):
+                serial += 1
+                rows.append(("ATOM", serial, nm, res, "A", n,
+                             (sx + 1.3 * (off - 1), sy + 0.6 * off + 3.0, sz - 1.1), el))
+        ligand = [
+            ("HETATM", 900, "C1", "TSA", "B", 1, (self.BOND, 0.0, 0.0), "C"),
+            ("HETATM", 901, "O2", "TSA", "B", 1, (self.BOND + 1.3, 0.6, 0.0), "O"),
+        ]
+        return design_from_pdbs(
+            design_id="cov",
+            mechanism_id="covalent-triad",
+            design_pdb=_pdb(rows),
+            prediction_pdb=_pdb(rows + ligand),
+            catalytic_positions=self.POSITIONS,
+            ligand_resnames=["TSA"],
+        )
+
+    def test_an_undeclared_bond_reads_as_the_worst_clash(self):
+        """Why the exemption has to exist at all."""
+        d = self._design()
+        result = screen(d, examples.cysteine_hydrolase(), product_margin=9.0)
+        self.assertFalse(result.passed)
+        self.assertAlmostEqual(result.min_ligand_distance, self.BOND, places=2)
+        self.assertTrue(any("ligand clash" in r for r in result.reasons))
+
+    def test_a_declared_bond_is_exempt(self):
+        d = self._design()
+        result = screen(d, self._bonded(self.BOND), product_margin=9.0)
+        self.assertTrue(result.passed, result.reasons)
+        # The next closest contact is measured instead of the bond.
+        self.assertGreater(result.min_ligand_distance, LIGAND_CLASH_CUTOFF)
+
+    def test_only_the_bonded_pair_is_exempt(self):
+        """A buried ligand still fails; the exemption is one pair, not a pass."""
+        d = self._design()
+        cs = self._bonded(self.BOND)
+        d.protein_atoms["A2:NE2"] = (self.BOND + 1.3, 1.1, 0.0)
+        result = screen(d, cs, product_margin=9.0)
+        self.assertFalse(result.passed)
+        self.assertLess(result.min_ligand_distance, 1.0)
+
+    def test_without_a_constraint_set_nothing_is_exempt(self):
+        from rxn2backbone.filters import min_ligand_distance
+
+        d = self._design()
+        self.assertAlmostEqual(min_ligand_distance(d), self.BOND, places=2)
+        self.assertAlmostEqual(
+            min_ligand_distance(d, examples.cysteine_hydrolase()), self.BOND, places=2
+        )
 
 
 if __name__ == "__main__":

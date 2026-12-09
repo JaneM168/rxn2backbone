@@ -165,6 +165,20 @@ class TSRecord:
 METAL_COORD_MIN = 1.7
 METAL_COORD_MAX = 2.6
 
+# A covalent link between a catalytic residue and the ligand. Any mechanism
+# that goes through a covalent intermediate has one at its rate-determining
+# transition state -- an acyl-enzyme, a Schiff base -- and at 1.3 A it would
+# otherwise read as the worst clash in the structure.
+#
+# The window is wider than a formed bond on purpose. Stage 01 hands us a
+# saddle point, and at the saddle point the bond is half made: a thioester
+# S-C that settles at 1.8 A sits near 2.0-2.5 A at the transition state for
+# its own formation. Judging a TS by the length of a completed bond would
+# reject the very geometry the pipeline exists to design against -- the
+# worked cysteine triad has its Cys SG 2.03 A from the carbonyl carbon.
+COVALENT_BOND_MIN = 1.2
+COVALENT_BOND_MAX = 2.6
+
 
 @dataclass
 class AtomConstraintSet:
@@ -207,6 +221,22 @@ class AtomConstraintSet:
     @property
     def constraint_atom_count(self) -> int:
         return sum(len(g.atoms) for g in self.groups)
+
+    @property
+    def covalent_pairs(self) -> frozenset[tuple[str, str]]:
+        """(protein atom name, ligand atom name) pairs that are bonded.
+
+        Names, not positions, because the residue index is the model's to
+        choose. Two groups of the same residue type bonded to different
+        ligand atoms would over-exclude; that has not come up, and the
+        alternative is pretending to know an index we deliberately do not
+        supply.
+        """
+        return frozenset(
+            (g.atoms[0].name, g.covalent_to)
+            for g in self.groups
+            if g.covalent_to is not None
+        )
 
     @property
     def coordination_number(self) -> int:
@@ -263,14 +293,26 @@ class AtomConstraintSet:
                         f"{METAL_COORD_MAX} A. The theozyme geometry is wrong, "
                         "not the scaffolding problem."
                     )
-        ligand_atoms = {a.name for a in self.ligand.atoms}
+        ligand_xyz = {a.name: a.xyz for a in self.ligand.atoms}
         for group in self.groups:
-            if group.covalent_to is not None and group.covalent_to not in ligand_atoms:
+            if group.covalent_to is None:
+                continue
+            if group.covalent_to not in ligand_xyz:
                 raise ValueError(
                     f"{group.residue} is covalently bonded to ligand atom "
-                    f"{group.covalent_to!r}, which is not in the ligand "
-                    f"({', '.join(sorted(ligand_atoms))}). A covalent link to an "
-                    "atom that is not there would be dropped silently."
+                    f"{group.covalent_to!r}, which the ligand does not have "
+                    f"(it has {', '.join(sorted(ligand_xyz))}). A covalent link "
+                    "to an atom that is not there would be dropped silently."
+                )
+            tip = group.atoms[0]
+            partner = ligand_xyz[group.covalent_to]
+            length = sum((tip.xyz[i] - partner[i]) ** 2 for i in range(3)) ** 0.5
+            if not COVALENT_BOND_MIN <= length <= COVALENT_BOND_MAX:
+                raise ValueError(
+                    f"{group.residue} {tip.name}-{group.covalent_to} is "
+                    f"{length:.2f} A, outside {COVALENT_BOND_MIN}-"
+                    f"{COVALENT_BOND_MAX} A. A covalent link at that distance "
+                    "is either not a bond or an atom clash."
                 )
         for name in ("rotamer", "frame", "sequence_index"):
             if getattr(self, name) is not None:
