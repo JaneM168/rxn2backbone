@@ -19,7 +19,7 @@ python3 -m rxn2backbone positions --trb-dir outputs/backbones \
     --constraints inputs/constraints.json            # where the residues landed
 python3 -m rxn2backbone run --example cysteine_hydrolase \
     --reaction "CC(=O)OCC>>CC(=O)O.CCO" --backbones 96 --product-margin 3.0
-python3 -m unittest discover -s tests                # 125 tests
+python3 -m unittest discover -s tests                # 133 tests
 ```
 
 ## What actually runs
@@ -96,6 +96,37 @@ One thing the bundle cannot generate is `outputs/catalytic_positions.json`,
 mapping each design to where its catalytic residues landed. The model chooses
 those indices — the whole point of the atom-level hand-off is that we do not
 supply them — so they exist only after it has run.
+
+### Exercising it without a GPU
+
+The sampling needs a GPU; steps 4 and 5 do not. `tools/fake_stage04.py` fills
+a bundle's `outputs/` with fabricated designs, predictions and `.trb` files so
+the whole CPU half can be run and tested:
+
+```bash
+python3 -m rxn2backbone bundle zinc_hydrolase
+python3 tools/fake_stage04.py jobs/zinc_hydrolase
+```
+
+The cases come from the constraint set rather than a fixed list, so a theozyme
+with a metal gets a displaced metal and a missing one, and a theozyme with a
+dipole group gets a displaced oxyanion hole. Each is there to make one filter
+fire:
+
+```
+design_0001,True,0.318,1.968,1.97 2.15 2.22 3.10
+design_0004,False,0.283,13.779,          no ZN in the prediction
+design_0003,False,0.316,0.900,0.90 ...   ZN 3 A out of its sphere
+design_0009,False,2.778,1.798,1.80 ...    constellation scattered
+```
+
+The residue numbers it hands out are deliberately not 1..N: a bug that assumed
+motif numbering carried through to the design would pass against 1..N and fail
+against anything a real model chose, and a test pins that.
+
+Every directory it writes gets a `FABRICATED.md`. A `ranked.csv` of invented
+numbers read out of context is indistinguishable from a result, which is also
+why `jobs/` is gitignored.
 
 ## The hand-off object
 

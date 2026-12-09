@@ -1603,5 +1603,158 @@ class TestCovalentLinks(unittest.TestCase):
         )
 
 
+class TestFakeOutput(unittest.TestCase):
+    """The fabricator: exercises steps 4 and 5 with no GPU."""
+
+    def _run(self, cs, tmp):
+        """Fabricate, recover positions, screen. The whole CPU half."""
+        from rxn2backbone.fake import write_fake_output
+        from rxn2backbone.pdb import design_from_pdbs, split_positions
+        from rxn2backbone.trb import positions_from_directory
+
+        cases = write_fake_output(cs, tmp)
+        backbones = os.path.join(tmp, "outputs", "backbones")
+        predictions = os.path.join(tmp, "outputs", "predictions")
+        positions, problems = positions_from_directory(backbones, cs)
+        self.assertEqual(problems, {})
+
+        designs = []
+        for design_id, cat in sorted(positions.items()):
+            with open(os.path.join(backbones, f"{design_id}.pdb")) as fh:
+                design_pdb = fh.read()
+            with open(os.path.join(predictions, f"{design_id}.pdb")) as fh:
+                prediction_pdb = fh.read()
+            designs.append(
+                design_from_pdbs(
+                    design_id=design_id,
+                    mechanism_id=cs.mechanism_id,
+                    design_pdb=design_pdb,
+                    prediction_pdb=prediction_pdb,
+                    catalytic_positions=cat,
+                    dipole_positions=split_positions(cs, cat),
+                    ligand_resnames=[cs.ligand.name[:3].upper()],
+                    metal_resname=cs.metal.value if cs.metal else None,
+                )
+            )
+        results = {r.design_id: r for r in screen_all(designs, cs, product_margin=9.0)}
+        return cases, results
+
+    def test_cases_are_derived_from_the_constraint_set(self):
+        from rxn2backbone.fake import plan_cases
+
+        zinc = plan_cases(examples.zinc_hydrolase(general_base=True))
+        described = " ".join(c.description for c in zinc)
+        self.assertIn("coordination sphere", described)
+        self.assertIn("no ZN", described)
+        self.assertNotIn("oxyanion", described)
+
+        cys = plan_cases(examples.cysteine_hydrolase())
+        described = " ".join(c.description for c in cys)
+        self.assertIn("oxyanion hole", described)
+        # No metal, so no metal cases to fabricate.
+        self.assertNotIn("coordination sphere", described)
+        self.assertTrue(all(c.has_metal for c in cys))
+
+    def test_every_case_gets_a_design_a_prediction_and_a_trb(self):
+        cs = examples.zinc_hydrolase(general_base=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            from rxn2backbone.fake import write_fake_output
+
+            cases = write_fake_output(cs, tmp)
+            for case in cases:
+                for sub, ext in (("backbones", ".pdb"), ("backbones", ".trb"),
+                                 ("predictions", ".pdb")):
+                    path = os.path.join(tmp, "outputs", sub, case.design_id + ext)
+                    self.assertTrue(os.path.exists(path), f"missing {path}")
+
+    def test_it_says_in_writing_that_it_is_fabricated(self):
+        cs = examples.cysteine_hydrolase()
+        with tempfile.TemporaryDirectory() as tmp:
+            from rxn2backbone.fake import write_fake_output
+
+            cases = write_fake_output(cs, tmp)
+            with open(os.path.join(tmp, "outputs", "FABRICATED.md")) as fh:
+                note = fh.read()
+        self.assertIn("fabricated", note.lower())
+        self.assertIn("No scaffolding model ran", note)
+        for case in cases:
+            self.assertIn(case.design_id, note)
+
+    def test_positions_are_not_motif_numbering(self):
+        """Guards an assumption: motif residue i+1 is not design residue i+1.
+
+        A bug that carried motif numbering straight through would pass against
+        1..N and fail against anything a real model chose.
+        """
+        cs = examples.cysteine_hydrolase()
+        with tempfile.TemporaryDirectory() as tmp:
+            from rxn2backbone.fake import write_fake_output
+            from rxn2backbone.trb import positions_from_directory
+
+            write_fake_output(cs, tmp)
+            positions, _ = positions_from_directory(
+                os.path.join(tmp, "outputs", "backbones"), cs
+            )
+        resseqs = [resseq for _, resseq in next(iter(positions.values()))]
+        self.assertNotEqual(resseqs, list(range(1, len(cs.groups) + 1)))
+        self.assertEqual(len(set(resseqs)), len(cs.groups))
+
+    def test_the_clean_case_passes_and_the_rest_fail_for_their_own_reason(self):
+        cs = examples.zinc_hydrolase(general_base=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            cases, results = self._run(cs, tmp)
+
+        self.assertTrue(results["design_0001"].passed, results["design_0001"].reasons)
+        # The metal 3 A out of its sphere fails on coordination, not on luck.
+        displaced = results["design_0003"]
+        self.assertFalse(displaced.passed)
+        self.assertTrue(any("coordination" in r for r in displaced.reasons))
+        # A prediction with no metal is not a pass by default.
+        absent = results["design_0004"]
+        self.assertFalse(absent.passed)
+        self.assertTrue(any("no ZN in the prediction" in r for r in absent.reasons))
+        # Scattered sidechains fail on RMSD.
+        scattered = results["design_0009"]
+        self.assertFalse(scattered.passed)
+        self.assertTrue(any("RMSD" in r for r in scattered.reasons))
+
+    def test_the_oxyanion_hole_case_is_caught(self):
+        cs = examples.cysteine_hydrolase()
+        with tempfile.TemporaryDirectory() as tmp:
+            _, results = self._run(cs, tmp)
+        self.assertTrue(results["design_0001"].passed, results["design_0001"].reasons)
+        moved = results["design_0002"]
+        self.assertFalse(moved.passed)
+        self.assertTrue(any("RMSD" in r for r in moved.reasons))
+
+    def test_the_clean_case_is_not_failed_by_fabrication_artifacts(self):
+        """The ligand is parked clear, so a clash means the design, not the fake."""
+        for builder in (examples.cysteine_hydrolase,
+                        lambda: examples.zinc_hydrolase(general_base=True)):
+            cs = builder()
+            with tempfile.TemporaryDirectory() as tmp:
+                _, results = self._run(cs, tmp)
+            clean = results["design_0001"]
+            self.assertGreater(clean.min_ligand_distance, LIGAND_CLASH_CUTOFF,
+                               f"{cs.theozyme_id}: {clean.reasons}")
+
+    def test_the_tool_entry_point_runs(self):
+        import importlib.util
+
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        spec = importlib.util.spec_from_file_location(
+            "fake_stage04", os.path.join(root, "tools", "fake_stage04.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(module.main([tmp, "--example", "zinc_hydrolase"]), 0)
+            self.assertTrue(
+                os.path.exists(os.path.join(tmp, "outputs", "FABRICATED.md"))
+            )
+            # Without a bundle and without --example there is nothing to build.
+            self.assertEqual(module.main([tmp]), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
